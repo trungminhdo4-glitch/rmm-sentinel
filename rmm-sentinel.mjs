@@ -36,7 +36,7 @@ commands:
   version    print the version
 
 flags:
-  --format <text|json>     output format (scan/signals); ioc also accepts csv|sigma
+  --format <text|json>     output format (scan/signals/tools); ioc: json|csv|sigma
   --out <file>             opt-in: the ONLY filesystem write this tool ever does
   --fail-on <info|low|medium|high>   exit 1 when a signal at/above this severity
                                      exists (default: high)
@@ -235,6 +235,11 @@ export function main(argv, { probe = runProbe, windows = isWindows() } = {}) {
   if (extra.length > 0) return fail(`unexpected argument: '${extra[0]}' (commands take no positional arguments)`);
   if (flags["require-complete"] && command !== "scan" && command !== "signals") {
     return fail("--require-complete is available for scan and signals");
+  }
+  const formats = command === "ioc" ? ["json", "csv", "sigma"]
+    : ["scan", "signals", "tools"].includes(command) ? ["text", "json"] : null;
+  if (flags.format && formats && !formats.includes(flags.format)) {
+    return fail(`--format for ${command} must be ${formats.join("|")} (got '${flags.format}')`);
   }
   try {
     switch (command) {
