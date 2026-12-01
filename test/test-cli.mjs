@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, mkdtempSync } from "node:fs";
+import { readFileSync, writeFileSync, rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -196,4 +196,46 @@ test("invalid threshold is rejected before any probes run", (t) => {
   });
   assert.equal(status, 2);
   assert.equal(probe.mock.callCount(), 0);
+});
+
+test("unsupported formats fail before probes or output replacement", (t) => {
+  const stdout = t.mock.method(process.stdout, "write", () => true);
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const probe = t.mock.fn(() => ({ ok: true, stdout: "" }));
+  const dir = mkdtempSync(join(tmpdir(), "rmm-invalid-format-"));
+  const outPath = join(dir, "existing-report.json");
+  writeFileSync(outPath, "keep existing report");
+  try {
+    for (const command of ["scan", "signals", "tools", "ioc"]) {
+      const formats = command === "ioc" ? ["jsno", "text"] : ["jsno", "csv", "sigma"];
+      for (const format of formats) {
+        const status = main([command, "--catalog", MINI, "--format", format, "--out", outPath], {
+          windows: true, probe,
+        });
+        assert.equal(status, 2, command + " must reject " + format);
+        assert.equal(readFileSync(outPath, "utf8"), "keep existing report");
+        assert.match(stderr.mock.calls.at(-1).arguments[0], /--format/);
+      }
+    }
+    assert.equal(probe.mock.callCount(), 0);
+    assert.equal(stdout.mock.callCount(), 0);
+    assert.equal(stderr.mock.callCount(), 11);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scan, signals and tools accept explicit text and JSON formats", (t) => {
+  const stdout = t.mock.method(process.stdout, "write", () => true);
+  t.mock.method(process.stderr, "write", () => true);
+  for (const command of ["scan", "signals", "tools"]) {
+    for (const format of ["text", "json"]) {
+      assert.equal(main([command, "--catalog", MINI, "--format", format], {
+        windows: true, probe: () => ({ ok: true, stdout: "" }),
+      }), 0);
+      const output = stdout.mock.calls.at(-1).arguments[0];
+      if (format === "json") assert.doesNotThrow(() => JSON.parse(output));
+      else assert.match(output, /RMM-Sentinel/);
+    }
+  }
 });
