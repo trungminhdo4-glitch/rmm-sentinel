@@ -89,6 +89,38 @@ test("matchTool matches catalog service binary names even when the service name 
   assert.match(entry.evidence[0].detail, /quickrmm_agent\.exe/);
 });
 
+test("matchTool strips quoted and unquoted service PathName arguments", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const tool = catalog.tools.find((t) => t.id === "quickrmm");
+  const cases = [
+    {
+      pathname: '"C:\\Program Files\\QuickRMM\\quickrmm_agent.exe" --service --config "C:\\other\\cfg.ini"',
+      expectedPath: "C:\\Program Files\\QuickRMM\\quickrmm_agent.exe",
+    },
+    {
+      pathname: "C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe --service --port 8080",
+      expectedPath: "C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe",
+    },
+    {
+      pathname: "C:\\Program Files\\QuickRMM\\quickrmm_agent.exe -c C:\\other\\helper.exe",
+      expectedPath: "C:\\Program Files\\QuickRMM\\quickrmm_agent.exe",
+    },
+  ];
+  for (const { pathname, expectedPath } of cases) {
+    const data = {
+      processes: [],
+      services: [{ name: "CustomSvc", display: "QuickRMM", pathname, state: "Running", startmode: "Auto" }],
+      uninstalls: [],
+      tasks: [],
+    };
+    const entry = matchTool(tool, data);
+    assert.ok(entry, `expected match for PathName: ${pathname}`);
+    assert.equal(entry.evidence[0].kind, "service");
+    assert.equal(entry.evidence[0].path, expectedPath);
+    assert.match(entry.evidence[0].detail, /runs quickrmm_agent\.exe \(/);
+  }
+});
+
 test("matchTool does not attribute unrelated artifacts", () => {
   const catalog = loadCatalog("test/fixtures/catalog-mini.json");
   const tool = catalog.tools.find((t) => t.id === "synthrmm");

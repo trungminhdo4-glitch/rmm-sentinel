@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   clip,
   expandWinVars,
+  extractServiceExecutable,
   ikey,
   isTypicalInstallPath,
   isUserWritablePath,
@@ -76,6 +77,27 @@ test("windowsBasename and windowsDirname", () => {
   assert.equal(windowsBasename("C:\\a\\b\\tool.exe\""), "tool.exe");
   assert.equal(windowsDirname("C:\\a\\b\\Tool.exe"), "C:\\a\\b\\");
   assert.equal(windowsDirname("Tool.exe"), "");
+});
+
+test("extractServiceExecutable strips quoted and unquoted arguments", () => {
+  assert.equal(
+    extractServiceExecutable('"C:\\Program Files\\Tool\\agent.exe" --service --cfg "C:\\a\\b.ini"'),
+    "C:\\Program Files\\Tool\\agent.exe",
+  );
+  assert.equal(
+    extractServiceExecutable("C:\\Program Files\\Tool\\agent.exe --service"),
+    "C:\\Program Files\\Tool\\agent.exe",
+  );
+  assert.equal(
+    extractServiceExecutable("C:\\ProgramData\\Tool\\agent.exe -k netsvcs"),
+    "C:\\ProgramData\\Tool\\agent.exe",
+  );
+  assert.equal(
+    extractServiceExecutable("C:\\Tools\\agent --daemon"),
+    "C:\\Tools\\agent",
+  );
+  assert.equal(extractServiceExecutable(""), "");
+  assert.equal(extractServiceExecutable(null), "");
 });
 
 test("wildcardMatch is exact without '*'", () => {
