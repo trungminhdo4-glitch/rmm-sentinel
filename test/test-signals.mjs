@@ -161,3 +161,27 @@ test("failsOn filters by severity order", () => {
   assert.equal(failsOn(findings, "low").length, 3);
   assert.equal(failsOn(findings, "info").length, 3);
 });
+
+test("RS-SIG-001/003: shipped catalog install_paths work without typical_dirs false positives", () => {
+  const realCatalog = loadCatalog(new URL("../data/rmm-catalog.json", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+  const anydesk = realCatalog.tools.find((t) => t.id === "anydesk");
+  assert.ok(anydesk && anydesk.artifacts.install_paths.length > 0);
+  // Legitimate default install path -> must NOT false-positive RS-SIG-001
+  const clean = evaluateSignals(realCatalog, [
+    {
+      tool_id: "anydesk",
+      tool_name: anydesk.name,
+      evidence: [{ kind: "service", detail: "service AnyDesk", path: "C:\\Program Files (x86)\\AnyDesk\\AnyDesk.exe" }],
+    },
+  ]);
+  assert.ok(!clean.some((f) => f.rule_id === "RS-SIG-001"), `unexpected RS-SIG-001: ${JSON.stringify(clean)}`);
+  // Non-typical path -> must still flag RS-SIG-001
+  const suspicious = evaluateSignals(realCatalog, [
+    {
+      tool_id: "anydesk",
+      tool_name: anydesk.name,
+      evidence: [{ kind: "service", detail: "service AnyDesk", path: "C:\\Users\\Public\\AnyDesk.exe" }],
+    },
+  ]);
+  assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-001"));
+});

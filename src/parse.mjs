@@ -203,7 +203,9 @@ export function expandWinVars(path) {
  * Files subdirectory is exactly what RS-SIG-001 wants to flag.
  */
 export function isTypicalInstallPath(path, entry) {
-  const dirs = entry?.artifacts?.typical_dirs ?? [];
+  const dirs = entry?.artifacts?.typical_dirs?.length
+    ? entry.artifacts.typical_dirs
+    : (entry?.artifacts?.install_paths ?? []);
   if (!dirs.length) return false;
   const expanded = expandWinVars(path);
   for (const pattern of dirs) {
