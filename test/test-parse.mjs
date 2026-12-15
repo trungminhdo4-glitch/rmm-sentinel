@@ -96,6 +96,10 @@ test("extractServiceExecutable strips quoted and unquoted arguments", () => {
     extractServiceExecutable("C:\\Tools\\agent --daemon"),
     "C:\\Tools\\agent",
   );
+  assert.equal(
+    extractServiceExecutable('"C:\\Program Files\\Tool\\agent.exe --service'),
+    "C:\\Program Files\\Tool\\agent.exe",
+  );
   assert.equal(extractServiceExecutable(""), "");
   assert.equal(extractServiceExecutable(null), "");
 });

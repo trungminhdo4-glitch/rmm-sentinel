@@ -120,11 +120,13 @@ export function windowsBasename(path) {
  * (including paths with spaces followed by arguments).
  */
 export function extractServiceExecutable(pathname) {
-  const command = String(pathname ?? "").trim();
+  let command = String(pathname ?? "").trim();
   if (!command) return "";
   if (command.startsWith('"')) {
     const quoted = command.match(/^"([^"]*)"/);
     if (quoted) return quoted[1].trim();
+    // Unclosed leading quote: strip leading quote before falling through to extension/whitespace parsing
+    command = command.slice(1).trimStart();
   }
   const withExt = command.match(/^(.+?\.(?:exe|com|bat|cmd|ps1|msc|scr|msi|dll|sys))(?=\s|$)/i);
   if (withExt) return withExt[1].trim();
