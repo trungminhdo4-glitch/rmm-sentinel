@@ -19,9 +19,16 @@ export function uuid5(name, namespaceHex = "d3b07384-d9a1-4b7c-9b2d-8f6c5a4e3d21
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
+/** Deterministic short content-addressed IOC identifier. */
+function iocId(toolId, kind, value) {
+  const digest = createHash("sha256").update(`${toolId}\0${kind}\0${value}`, "utf8").digest("hex").slice(0, 8);
+  return `RS-IOC-${toolId}-${kind}-${digest}`;
+}
+
 /** One IOC object per catalog artifact value. */
 export function buildIocs(catalog) {
   const iocs = [];
+  const seen = new Map();
   const kinds = [
     ["processes", "process-name"],
     ["services", "service-name"],
@@ -33,8 +40,12 @@ export function buildIocs(catalog) {
     const artifacts = tool.artifacts ?? {};
     for (const [kind, type] of kinds) {
       for (const value of artifacts[kind] ?? []) {
+        const baseId = iocId(tool.id, kind, value);
+        const count = seen.get(baseId) ?? 0;
+        seen.set(baseId, count + 1);
+        const id = count === 0 ? baseId : `${baseId}-${count + 1}`;
         iocs.push({
-          id: `RS-IOC-${tool.id}-${kind}`,
+          id,
           type,
           value,
           tool_id: tool.id,

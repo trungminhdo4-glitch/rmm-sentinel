@@ -114,6 +114,26 @@ export function windowsBasename(path) {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
+/**
+ * Extract the executable path from a Windows Win32_Service PathName command
+ * line, handling both quoted executables with arguments and unquoted paths
+ * (including paths with spaces followed by arguments).
+ */
+export function extractServiceExecutable(pathname) {
+  let command = String(pathname ?? "").trim();
+  if (!command) return "";
+  if (command.startsWith('"')) {
+    const quoted = command.match(/^"([^"]*)"/);
+    if (quoted) return quoted[1].trim();
+    // Unclosed leading quote: strip leading quote before falling through to extension/whitespace parsing
+    command = command.slice(1).trimStart();
+  }
+  const withExt = command.match(/^(.+?\.(?:exe|com|bat|cmd|ps1|msc|scr|msi|dll|sys))(?=\s|$)/i);
+  if (withExt) return withExt[1].trim();
+  const wsIdx = command.search(/\s/);
+  return wsIdx >= 0 ? command.slice(0, wsIdx) : command;
+}
+
 /** Directory part of a Windows path including the trailing separator. */
 export function windowsDirname(path) {
   const s = String(path ?? "");
@@ -203,7 +223,9 @@ export function expandWinVars(path) {
  * Files subdirectory is exactly what RS-SIG-001 wants to flag.
  */
 export function isTypicalInstallPath(path, entry) {
-  const dirs = entry?.artifacts?.typical_dirs ?? [];
+  const dirs = entry?.artifacts?.typical_dirs?.length
+    ? entry.artifacts.typical_dirs
+    : (entry?.artifacts?.install_paths ?? []);
   if (!dirs.length) return false;
   const expanded = expandWinVars(path);
   for (const pattern of dirs) {
