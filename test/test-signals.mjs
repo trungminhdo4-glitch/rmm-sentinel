@@ -161,3 +161,65 @@ test("failsOn filters by severity order", () => {
   assert.equal(failsOn(findings, "low").length, 3);
   assert.equal(failsOn(findings, "info").length, 3);
 });
+
+test("real catalog: install_paths anchors RS-SIG-001 and RS-SIG-004 without typical_dirs", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+  const remotePc = realCatalog.tools.find((t) => (t.artifacts?.install_paths ?? []).some((p) => p.toLowerCase().includes("remotepc")));
+  assert.ok(remotePc, "expected RemotePC entry with install_paths in data/rmm-catalog.json");
+
+  const legitimate = evaluateSignals(realCatalog, [
+    {
+      tool_id: remotePc.id,
+      tool_name: remotePc.name,
+      evidence: [
+        { kind: "service", detail: "service RemotePC", path: "C:\\Program Files (x86)\\RemotePC\\RPCService.exe" },
+        { kind: "uninstall", detail: "uninstall RemotePC", path: "C:\\Program Files (x86)\\RemotePC\\" },
+      ],
+    },
+  ]);
+  assert.ok(!legitimate.some((f) => f.rule_id === "RS-SIG-001"), `unexpected RS-SIG-001 FP: ${JSON.stringify(legitimate)}`);
+  assert.ok(!legitimate.some((f) => f.rule_id === "RS-SIG-004"), `unexpected RS-SIG-004 FP: ${JSON.stringify(legitimate)}`);
+
+  // Prefix-collision bypass (RemotePCEvil) and custom directory must still trigger RS-SIG-001
+  const suspicious = evaluateSignals(realCatalog, [
+    {
+      tool_id: remotePc.id,
+      tool_name: remotePc.name,
+      evidence: [
+        { kind: "service", detail: "service RemotePC", path: "C:\\Program Files (x86)\\RemotePCEvil\\RPCService.exe" },
+        { kind: "uninstall", detail: "uninstall RemotePC", path: "C:\\Custom\\NotRemotePC\\" },
+      ],
+    },
+  ]);
+  assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-001"), `expected RS-SIG-001 for prefix collision: ${JSON.stringify(suspicious)}`);
+  assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-004"), `expected RS-SIG-004 for custom dir: ${JSON.stringify(suspicious)}`);
+});
+
+test("real catalog: rejects generic Windows roots and normalizes slashes / double backslashes", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+  for (const id of ["anydesk", "atera", "rustdesk"]) {
+    const tool = realCatalog.tools.find((t) => t.id === id);
+    assert.ok(tool, `expected ${id} in catalog`);
+    const fn = evaluateSignals(realCatalog, [
+      {
+        tool_id: tool.id,
+        tool_name: tool.name,
+        evidence: [
+          { kind: "service", detail: "evil service", path: "C:\\Program Files\\EvilDir\\evil.exe" },
+        ],
+      },
+    ]);
+    assert.ok(fn.some((f) => f.rule_id === "RS-SIG-001"), `${id}: generic Program Files root must not suppress RS-SIG-001`);
+  }
+
+  const ammyy = realCatalog.tools.find((t) => t.id === "ammyy-admin");
+  assert.ok(ammyy, "expected ammyy-admin in catalog");
+  const okBackslash = evaluateSignals(realCatalog, [
+    { tool_id: ammyy.id, tool_name: ammyy.name, evidence: [{ kind: "service", detail: "ammyy", path: "C:\\ProgramData\\AMMYY\\AMMYY.exe" }] },
+  ]);
+  assert.ok(!okBackslash.some((f) => f.rule_id === "RS-SIG-001"), "ammyy double-backslash catalog pattern must match normal path");
+  const okFwdSlash = evaluateSignals(realCatalog, [
+    { tool_id: ammyy.id, tool_name: ammyy.name, evidence: [{ kind: "service", detail: "ammyy", path: "C:/ProgramData/AMMYY/AMMYY.exe" }] },
+  ]);
+  assert.ok(!okFwdSlash.some((f) => f.rule_id === "RS-SIG-001"), "forward-slash host path must normalize cleanly");
+});

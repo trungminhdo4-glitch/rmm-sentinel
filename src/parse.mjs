@@ -151,8 +151,35 @@ function escapeRe(s) {
  * prefix in the caller's comparison, which normalizes both sides through
  * expandWinVars first).
  */
+const GENERIC_ROOT_PREFIXES = new Set([
+  "c:\\",
+  "c:\\program files\\",
+  "c:\\program files (x86)\\",
+  "c:\\programdata\\",
+  "c:\\users\\",
+  "c:\\users\\public\\",
+  "c:\\windows\\",
+  "c:\\windows\\system32\\",
+  "c:\\windows\\system32\\tasks\\",
+  "%programfiles%\\",
+  "%programfiles(x86)%\\",
+  "%programdata%\\",
+  "%windir%\\",
+  "%systemroot%\\",
+  "%public%\\",
+  "%appdata%\\",
+  "%localappdata%\\",
+]);
+
+function normalizeSlashes(s) {
+  const fwd = String(s ?? "").replace(/\//g, "\\");
+  // Preserve leading UNC \\ if present, collapse duplicate internal backslashes.
+  if (fwd.startsWith("\\\\")) return "\\\\" + fwd.slice(2).replace(/\\+/g, "\\");
+  return fwd.replace(/\\+/g, "\\");
+}
+
 export function typicalDirPrefix(pattern) {
-  const p = String(pattern ?? "");
+  const p = normalizeSlashes(pattern);
   if (!p) return null;
   const lower = p.toLowerCase();
   if (lower.startsWith("*") || lower.startsWith("\\")) return null;
@@ -168,6 +195,9 @@ export function typicalDirPrefix(pattern) {
     prefix = prefix.slice(0, idx + 1);
   }
   if (prefix.length < 4) return null;
+  // Never collapse to a generic OS/program root — otherwise evil binaries in
+  // unrelated subdirectories would suppress RS-SIG-001 / RS-SIG-004.
+  if (GENERIC_ROOT_PREFIXES.has(prefix) || GENERIC_ROOT_PREFIXES.has(expandWinVars(prefix))) return null;
   return prefix;
 }
 
@@ -188,7 +218,7 @@ export function expandWinVars(path) {
     "%systemroot%": "c:\\windows",
     "%public%": "c:\\users\\public",
   };
-  let out = String(path ?? "").toLowerCase();
+  let out = normalizeSlashes(path).toLowerCase();
   for (const [k, v] of Object.entries(table)) {
     if (out.startsWith(k)) out = v + out.slice(k.length);
   }
@@ -203,13 +233,16 @@ export function expandWinVars(path) {
  * Files subdirectory is exactly what RS-SIG-001 wants to flag.
  */
 export function isTypicalInstallPath(path, entry) {
-  const dirs = entry?.artifacts?.typical_dirs ?? [];
+  const dirs = entry?.artifacts?.typical_dirs?.length
+    ? entry.artifacts.typical_dirs
+    : (entry?.artifacts?.install_paths ?? []);
   if (!dirs.length) return false;
   const expanded = expandWinVars(path);
   for (const pattern of dirs) {
     const prefix = typicalDirPrefix(pattern);
     if (!prefix) continue;
-    if (expanded.startsWith(expandWinVars(prefix))) return true;
+    const normPrefix = expandWinVars(prefix).replace(/\\+$/, "");
+    if (expanded === normPrefix || expanded.startsWith(normPrefix + "\\")) return true;
   }
   return false;
 }
