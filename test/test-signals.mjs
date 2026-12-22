@@ -194,3 +194,32 @@ test("real catalog: install_paths anchors RS-SIG-001 and RS-SIG-004 without typi
   assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-001"), `expected RS-SIG-001 for prefix collision: ${JSON.stringify(suspicious)}`);
   assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-004"), `expected RS-SIG-004 for custom dir: ${JSON.stringify(suspicious)}`);
 });
+
+test("real catalog: rejects generic Windows roots and normalizes slashes / double backslashes", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+  for (const id of ["anydesk", "atera", "rustdesk"]) {
+    const tool = realCatalog.tools.find((t) => t.id === id);
+    assert.ok(tool, `expected ${id} in catalog`);
+    const fn = evaluateSignals(realCatalog, [
+      {
+        tool_id: tool.id,
+        tool_name: tool.name,
+        evidence: [
+          { kind: "service", detail: "evil service", path: "C:\\Program Files\\EvilDir\\evil.exe" },
+        ],
+      },
+    ]);
+    assert.ok(fn.some((f) => f.rule_id === "RS-SIG-001"), `${id}: generic Program Files root must not suppress RS-SIG-001`);
+  }
+
+  const ammyy = realCatalog.tools.find((t) => t.id === "ammyy-admin");
+  assert.ok(ammyy, "expected ammyy-admin in catalog");
+  const okBackslash = evaluateSignals(realCatalog, [
+    { tool_id: ammyy.id, tool_name: ammyy.name, evidence: [{ kind: "service", detail: "ammyy", path: "C:\\ProgramData\\AMMYY\\AMMYY.exe" }] },
+  ]);
+  assert.ok(!okBackslash.some((f) => f.rule_id === "RS-SIG-001"), "ammyy double-backslash catalog pattern must match normal path");
+  const okFwdSlash = evaluateSignals(realCatalog, [
+    { tool_id: ammyy.id, tool_name: ammyy.name, evidence: [{ kind: "service", detail: "ammyy", path: "C:/ProgramData/AMMYY/AMMYY.exe" }] },
+  ]);
+  assert.ok(!okFwdSlash.some((f) => f.rule_id === "RS-SIG-001"), "forward-slash host path must normalize cleanly");
+});
