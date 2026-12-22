@@ -161,3 +161,36 @@ test("failsOn filters by severity order", () => {
   assert.equal(failsOn(findings, "low").length, 3);
   assert.equal(failsOn(findings, "info").length, 3);
 });
+
+test("real catalog: install_paths anchors RS-SIG-001 and RS-SIG-004 without typical_dirs", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+  const remotePc = realCatalog.tools.find((t) => (t.artifacts?.install_paths ?? []).some((p) => p.toLowerCase().includes("remotepc")));
+  assert.ok(remotePc, "expected RemotePC entry with install_paths in data/rmm-catalog.json");
+
+  const legitimate = evaluateSignals(realCatalog, [
+    {
+      tool_id: remotePc.id,
+      tool_name: remotePc.name,
+      evidence: [
+        { kind: "service", detail: "service RemotePC", path: "C:\\Program Files (x86)\\RemotePC\\RPCService.exe" },
+        { kind: "uninstall", detail: "uninstall RemotePC", path: "C:\\Program Files (x86)\\RemotePC\\" },
+      ],
+    },
+  ]);
+  assert.ok(!legitimate.some((f) => f.rule_id === "RS-SIG-001"), `unexpected RS-SIG-001 FP: ${JSON.stringify(legitimate)}`);
+  assert.ok(!legitimate.some((f) => f.rule_id === "RS-SIG-004"), `unexpected RS-SIG-004 FP: ${JSON.stringify(legitimate)}`);
+
+  // Prefix-collision bypass (RemotePCEvil) and custom directory must still trigger RS-SIG-001
+  const suspicious = evaluateSignals(realCatalog, [
+    {
+      tool_id: remotePc.id,
+      tool_name: remotePc.name,
+      evidence: [
+        { kind: "service", detail: "service RemotePC", path: "C:\\Program Files (x86)\\RemotePCEvil\\RPCService.exe" },
+        { kind: "uninstall", detail: "uninstall RemotePC", path: "C:\\Custom\\NotRemotePC\\" },
+      ],
+    },
+  ]);
+  assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-001"), `expected RS-SIG-001 for prefix collision: ${JSON.stringify(suspicious)}`);
+  assert.ok(suspicious.some((f) => f.rule_id === "RS-SIG-004"), `expected RS-SIG-004 for custom dir: ${JSON.stringify(suspicious)}`);
+});
