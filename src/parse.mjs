@@ -114,6 +114,22 @@ export function windowsBasename(path) {
   return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
 }
 
+/**
+ * Executable part of a Win32_Service PathName command line. Quoted paths end
+ * at the closing quote. Unquoted paths may contain spaces, so they end at the
+ * first executable extension that is followed by whitespace or the end; with
+ * no such extension the whole string is kept, because the boundary is unknown.
+ */
+export function extractServiceExecutable(pathname) {
+  let command = String(pathname ?? "").trim();
+  if (command.startsWith('"')) {
+    const end = command.indexOf('"', 1);
+    if (end >= 0) return command.slice(1, end).trim();
+    command = command.slice(1).trimStart();
+  }
+  return command.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr)(?=\s|$)/i)?.[0] ?? command;
+}
+
 /** Directory part of a Windows path including the trailing separator. */
 export function windowsDirname(path) {
   const s = String(path ?? "");

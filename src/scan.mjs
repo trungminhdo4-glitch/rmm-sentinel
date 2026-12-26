@@ -8,6 +8,7 @@
 import { toolCount } from "./catalog.mjs";
 import {
   clip,
+  extractServiceExecutable,
   ikey,
   parseCsv,
   parsePowerShellCsv,
@@ -61,8 +62,7 @@ export function matchTool(tool, data) {
   }
 
   for (const rec of data.services) {
-    const command = rec.pathname?.trim() ?? "";
-    const executable = command.match(/^"([^"]+)"(?:\s|$)/)?.[1] ?? command;
+    const executable = extractServiceExecutable(rec.pathname);
     const base = windowsBasename(executable);
     if (anyMatch(artifacts.services ?? [], rec.name)) {
       evidence.push({
