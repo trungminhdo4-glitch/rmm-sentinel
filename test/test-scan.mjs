@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { buildInventory, collectProbes, matchTool, PROBE_IDS } from "../src/scan.mjs";
+import { evaluateSignals } from "../src/signals.mjs";
 import { loadCatalog } from "../src/catalog.mjs";
 
 /** Fake probe runner: fixture outputs keyed by probe id. */
@@ -104,6 +105,38 @@ test("buildInventory matches the quoted service executable before its arguments"
   const doc = buildInventory(catalog, probes);
   assert.deepEqual(doc.inventory.map((entry) => entry.tool_id), ["quickrmm"]);
   assert.equal(doc.inventory[0].evidence[0].path, path);
+});
+
+test("matchTool finds an unquoted service binary that is followed by arguments", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const tool = catalog.tools.find((t) => t.id === "quickrmm");
+  const path = "C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe";
+  const entry = matchTool(tool, {
+    processes: [],
+    services: [{ name: "SomeSvc", display: "", pathname: `${path} --port 8080`, state: "Running", startmode: "Auto" }],
+    uninstalls: [],
+    tasks: [],
+  });
+  assert.ok(entry);
+  assert.equal(entry.evidence[0].path, path);
+});
+
+test("service arguments do not raise the renamed-binary signal", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const tool = catalog.tools.find((t) => t.artifacts.services?.length && t.artifacts.install_paths?.length
+    && t.artifacts.processes?.some((p) => !p.includes("*")));
+  const binary = tool.artifacts.processes.find((p) => !p.includes("*"));
+  const signals = (args) => {
+    const entry = matchTool(tool, {
+      processes: [],
+      services: [{ name: tool.artifacts.services[0].replaceAll("*", "x"), display: "", pathname: `C:\\X\\${binary}${args}`, state: "Running", startmode: "Auto" }],
+      uninstalls: [],
+      tasks: [],
+    });
+    return evaluateSignals(catalog, [entry]).map((f) => f.rule_id);
+  };
+  assert.ok(!signals("").includes("RS-SIG-003"));
+  assert.deepEqual(signals(" --service"), signals(""));
 });
 
 test("matchTool does not attribute unrelated artifacts", () => {

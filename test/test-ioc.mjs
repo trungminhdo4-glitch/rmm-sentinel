@@ -29,13 +29,26 @@ test("buildIocs transcribes catalog values only", () => {
   const processIoc = synth.find((i) => i.type === "process-name");
   assert.equal(processIoc.value, "synthrmm.exe");
   assert.equal(processIoc.confidence, "catalog-derived");
-  assert.match(processIoc.id, /^RS-IOC-synthrmm-processes$/);
+  assert.match(processIoc.id, /^RS-IOC-synthrmm-processes-[0-9a-f]{12}$/);
+});
+
+test("an IOC id depends on tool, kind and value, not on list order", () => {
+  const ids = (processes) => Object.fromEntries(
+    buildIocs({ ...catalog, tools: [{ id: "multi", name: "Multi", artifacts: { processes } }] })
+      .map((i) => [i.value, i.id]),
+  );
+  const before = ids(["a.exe", "b.exe"]);
+  const after = ids(["b.exe", "new.exe", "a.exe"]);
+  assert.equal(after["a.exe"], before["a.exe"]);
+  assert.equal(after["b.exe"], before["b.exe"]);
+  assert.notEqual(before["a.exe"], before["b.exe"]);
 });
 
 test("the shipped catalog produces a plausible IOC count", () => {
   const iocs = buildIocs(real);
   assert.ok(iocs.length >= 500, `too few IOCs: ${iocs.length}`);
   assert.ok(iocs.length <= 10000, `too many IOCs: ${iocs.length}`);
+  assert.equal(new Set(iocs.map((i) => i.id)).size, iocs.length, "IOC ids must be unique");
   for (const ioc of iocs) {
     assert.ok(ioc.value && ioc.value.length > 0);
     assert.ok(real.tools.some((t) => t.id === ioc.tool_id));

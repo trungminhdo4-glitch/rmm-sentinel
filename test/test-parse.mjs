@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import {
   clip,
   expandWinVars,
+  extractServiceExecutable,
   ikey,
   isTypicalInstallPath,
   isUserWritablePath,
@@ -17,6 +18,22 @@ import {
   windowsDirname,
 } from "../src/parse.mjs";
 import { loadCatalog } from "../src/catalog.mjs";
+
+test("extractServiceExecutable separates the binary from its arguments", () => {
+  const cases = [
+    ['"C:\\Program Files\\T\\agent.exe" --cfg "C:\\a\\b.ini"', "C:\\Program Files\\T\\agent.exe"],
+    ["C:\\Program Files\\T\\agent.exe --service", "C:\\Program Files\\T\\agent.exe"],
+    ["C:\\Program Files\\T\\agent.exe -c C:\\x\\helper.exe", "C:\\Program Files\\T\\agent.exe"],
+    ["C:\\Program Files\\T\\AGENT.EXE", "C:\\Program Files\\T\\AGENT.EXE"],
+    ["C:\\Program Files\\T\\agent", "C:\\Program Files\\T\\agent"],
+    ["C:\\Program Files\\T.executor\\agent.exe -k", "C:\\Program Files\\T.executor\\agent.exe"],
+    ['"C:\\Program Files\\T\\agent.exe --service', "C:\\Program Files\\T\\agent.exe"],
+    ['""', ""], ["", ""], ["   ", ""], [null, ""], [undefined, ""],
+  ];
+  for (const [command, expected] of cases) {
+    assert.equal(extractServiceExecutable(command), expected, String(command));
+  }
+});
 
 test("parseCsvRow splits plain rows", () => {
   assert.deepEqual(parseCsvRow("a,b,c"), ["a", "b", "c"]);

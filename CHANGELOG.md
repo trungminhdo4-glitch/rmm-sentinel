@@ -10,6 +10,10 @@ signing and support policy.
 ## [Unreleased]
 
 * Recognize quoted service executable paths followed by launch arguments.
+* Recognize unquoted service executable paths followed by launch arguments.
+  Such services could be missed, or raise a false RS-SIG-003.
+* Give every IOC its own id. All values of one tool and kind shared an id
+  before, so ids now end in a 12-character digest of the value.
 
 ### Added
 
