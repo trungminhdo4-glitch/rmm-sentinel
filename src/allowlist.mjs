@@ -8,10 +8,12 @@
 // errors (AllowlistError -> CLI exit 2). Never silently drops signals without
 // recording them in `suppressed`.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { expandWinVars, wildcardMatch } from "./parse.mjs";
 
 export class AllowlistError extends Error {}
+
+export const MAX_ALLOWLIST_BYTES = 32 * 1024 * 1024;
 
 const TOOL_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ALLOWED_ENTRY_KEYS = new Set(["tool_id", "reason", "paths", "services", "allow_wrappers"]);
@@ -77,7 +79,16 @@ export function validateAllowlist(doc) {
 }
 
 /** Load and validate an allowlist JSON file from disk. Fails closed with AllowlistError. */
-export function loadAllowlist(path) {
+export function loadAllowlist(path, maxBytes = MAX_ALLOWLIST_BYTES) {
+  let size;
+  try {
+    size = statSync(path).size;
+  } catch (err) {
+    throw new AllowlistError(`cannot read allowlist '${path}': ${err.message}`);
+  }
+  if (size > maxBytes) {
+    throw new AllowlistError(`allowlist '${path}' exceeds maximum size of ${maxBytes} bytes (${size} bytes)`);
+  }
   let raw;
   try {
     raw = readFileSync(path, "utf8");

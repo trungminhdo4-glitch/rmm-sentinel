@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import {
   AllowlistError,
+  MAX_ALLOWLIST_BYTES,
   applyAllowlistToSignals,
   evaluateToolAuthorization,
   loadAllowlist,
@@ -15,7 +16,7 @@ import {
   validateAllowlist,
 } from "../src/allowlist.mjs";
 import { loadCatalog } from "../src/catalog.mjs";
-import { DiffError, diffFailsOn, diffInventories, loadSnapshot, validateSnapshot } from "../src/diff.mjs";
+import { DiffError, MAX_SNAPSHOT_BYTES, diffFailsOn, diffInventories, loadSnapshot, validateSnapshot } from "../src/diff.mjs";
 import { renderDiffText } from "../src/report.mjs";
 import { evaluateSignals } from "../src/signals.mjs";
 import { main } from "../rmm-sentinel.mjs";
@@ -61,6 +62,8 @@ test("loadAllowlist fails closed on missing, invalid JSON, or invalid schema fil
     const badSchema = join(dir, "schema.json");
     writeFileSync(badSchema, JSON.stringify({ schema: "nope", allowed: [] }));
     assert.throws(() => loadAllowlist(badSchema), AllowlistError);
+    assert.equal(MAX_ALLOWLIST_BYTES, 32 * 1024 * 1024);
+    assert.throws(() => loadAllowlist(badSchema, 8), (err) => err instanceof AllowlistError && /exceeds maximum size/.test(err.message));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -248,6 +251,8 @@ test("validateSnapshot and loadSnapshot fail closed on bad inputs", () => {
     const bad = join(dir, "bad.json");
     writeFileSync(bad, "not-json");
     assert.throws(() => loadSnapshot(bad), DiffError);
+    assert.equal(MAX_SNAPSHOT_BYTES, 32 * 1024 * 1024);
+    assert.throws(() => loadSnapshot(bad, 4), (err) => err instanceof DiffError && /exceeds maximum size/.test(err.message));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

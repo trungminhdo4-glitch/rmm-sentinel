@@ -7,12 +7,14 @@
 //   - changed install paths, services, processes, tasks, or wrapper launches
 //   - signal changes and risk-level escalations (with optional allowlist policy)
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { applyAllowlistToSignals, evaluateToolAuthorization } from "./allowlist.mjs";
 import { expandWinVars } from "./parse.mjs";
 import { evaluateSignals } from "./signals.mjs";
 
 export class DiffError extends Error {}
+
+export const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
 
 const SEVERITY_RANK = { none: -1, info: 0, low: 1, medium: 2, high: 3 };
 
@@ -64,7 +66,16 @@ export function validateSnapshot(doc) {
 }
 
 /** Load and validate a scan JSON snapshot from disk. Fails closed with DiffError. */
-export function loadSnapshot(path) {
+export function loadSnapshot(path, maxBytes = MAX_SNAPSHOT_BYTES) {
+  let size;
+  try {
+    size = statSync(path).size;
+  } catch (err) {
+    throw new DiffError(`cannot read snapshot '${path}': ${err.message}`);
+  }
+  if (size > maxBytes) {
+    throw new DiffError(`snapshot '${path}' exceeds maximum size of ${maxBytes} bytes (${size} bytes)`);
+  }
   let raw;
   try {
     raw = readFileSync(path, "utf8");
