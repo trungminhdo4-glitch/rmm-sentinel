@@ -9,6 +9,7 @@ import { toolCount } from "./catalog.mjs";
 import {
   clip,
   extractServiceExecutable,
+  extractWrappedExecutable,
   ikey,
   parseCsv,
   parsePowerShellCsv,
@@ -58,24 +59,48 @@ export function matchTool(tool, data) {
         detail: `process ${clip(rec.name)}${rec.path ? ` at ${clip(rec.path)}` : " (path unavailable)"}`,
         path: rec.path || null,
       });
+    } else if (rec.commandLine) {
+      const wrapped = extractWrappedExecutable(rec.commandLine);
+      if (wrapped) {
+        const wrappedBase = windowsBasename(wrapped.executable);
+        if (wrappedBase && anyMatch(artifacts.processes ?? [], wrappedBase)) {
+          evidence.push({
+            kind: "process",
+            detail: `process ${clip(rec.name)} launches ${clip(wrapped.executable)} (via ${clip(wrapped.wrapper)})`,
+            path: wrapped.executable,
+            wrapper: wrapped.wrapper,
+          });
+        }
+      }
     }
   }
 
   for (const rec of data.services) {
-    const executable = extractServiceExecutable(rec.pathname);
+    const wrapped = extractWrappedExecutable(rec.pathname);
+    const executable = wrapped ? wrapped.executable : extractServiceExecutable(rec.pathname);
     const base = windowsBasename(executable);
     if (anyMatch(artifacts.services ?? [], rec.name)) {
-      evidence.push({
+      const item = {
         kind: "service",
-        detail: `service ${clip(rec.name)}${executable ? ` via ${clip(executable)}` : ""} (${clip(rec.state)})`,
+        detail: wrapped
+          ? `service ${clip(rec.name)} via ${clip(wrapped.wrapper)} -> ${clip(executable)} (${clip(rec.state)})`
+          : `service ${clip(rec.name)}${executable ? ` via ${clip(executable)}` : ""} (${clip(rec.state)})`,
         path: executable || null,
-      });
+        service: rec.name,
+      };
+      if (wrapped) item.wrapper = wrapped.wrapper;
+      evidence.push(item);
     } else if (base && anyMatch(artifacts.processes ?? [], base)) {
-      evidence.push({
+      const item = {
         kind: "service",
-        detail: `service ${clip(rec.name)} runs ${clip(base)} (${clip(rec.state)})`,
+        detail: wrapped
+          ? `service ${clip(rec.name)} launches ${clip(base)} via ${clip(wrapped.wrapper)} (${clip(rec.state)})`
+          : `service ${clip(rec.name)} runs ${clip(base)} (${clip(rec.state)})`,
         path: executable,
-      });
+        service: rec.name,
+      };
+      if (wrapped) item.wrapper = wrapped.wrapper;
+      evidence.push(item);
     }
   }
 
@@ -97,12 +122,29 @@ export function matchTool(tool, data) {
     // schtasks TaskName is a task path like \\Microsoft\\Windows\\X\\Y;
     // catalog names may be patterns - compare the full path and the leaf.
     const leaf = rec.task.replace(/^\\+/, "").split("\\").pop() ?? "";
+    const wrapped = rec.command ? extractWrappedExecutable(rec.command) : null;
+    const taskExe = wrapped ? wrapped.executable : (rec.command ? extractServiceExecutable(rec.command) : "");
+    const taskBase = windowsBasename(taskExe);
     if (anyMatch(artifacts.scheduled_tasks ?? [], leaf) || anyMatch(artifacts.scheduled_tasks ?? [], rec.task)) {
-      evidence.push({
+      const item = {
         kind: "scheduled-task",
-        detail: `scheduled task ${clip(rec.task)} (${clip(rec.status)})`,
-        path: null,
-      });
+        detail: wrapped
+          ? `scheduled task ${clip(rec.task)} via ${clip(wrapped.wrapper)} -> ${clip(taskExe)} (${clip(rec.status)})`
+          : `scheduled task ${clip(rec.task)} (${clip(rec.status)})`,
+        path: taskExe || null,
+      };
+      if (wrapped) item.wrapper = wrapped.wrapper;
+      evidence.push(item);
+    } else if (taskBase && anyMatch(artifacts.processes ?? [], taskBase)) {
+      const item = {
+        kind: "scheduled-task",
+        detail: wrapped
+          ? `scheduled task ${clip(rec.task)} launches ${clip(taskBase)} via ${clip(wrapped.wrapper)} (${clip(rec.status)})`
+          : `scheduled task ${clip(rec.task)} runs ${clip(taskBase)} (${clip(rec.status)})`,
+        path: taskExe || null,
+      };
+      if (wrapped) item.wrapper = wrapped.wrapper;
+      evidence.push(item);
     }
   }
 
@@ -123,9 +165,19 @@ export function buildInventory(catalog, probeOut) {
   };
   let skippedRows = 0;
 
-  const pRes = parsePowerShellCsv(probeOut["process-list"]?.stdout ?? "", ["name", "path"]);
-  for (const rec of pRes.records) {
-    if (rec.name) data.processes.push({ name: rec.name, path: rec.path });
+  const pRes = parseCsv(probeOut["process-list"]?.stdout ?? "", { header: true });
+  for (const row of pRes.rows) {
+    if (row.length === 2 || row.length === 3) {
+      if (row[0]) {
+        data.processes.push({
+          name: row[0],
+          path: row[1] ?? "",
+          commandLine: row[2] ?? "",
+        });
+      }
+    } else {
+      skippedRows++;
+    }
   }
   skippedRows += pRes.skipped;
 
@@ -151,7 +203,12 @@ export function buildInventory(catalog, probeOut) {
   for (const row of tRes.rows) {
     // schtasks /nh CSV: TaskName, Next Run Time, Status (+possibly more)
     if (row.length >= 3) {
-      data.tasks.push({ task: row[0], next: row[1], status: row[2] });
+      data.tasks.push({
+        task: row[0],
+        next: row[1],
+        status: row[2],
+        command: row.length >= 9 ? row[8] : "",
+      });
     } else {
       skippedRows++;
     }

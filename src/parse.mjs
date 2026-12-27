@@ -135,6 +135,255 @@ export function extractServiceExecutable(pathname) {
   return command.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr)(?::[^\s"]+)?(?=\s|$)/i)?.[0] ?? command;
 }
 
+const COMMAND_WRAPPERS = new Map([
+  ["cmd.exe", "cmd.exe"],
+  ["cmd", "cmd.exe"],
+  ["powershell.exe", "powershell.exe"],
+  ["powershell", "powershell.exe"],
+  ["pwsh.exe", "pwsh.exe"],
+  ["pwsh", "pwsh.exe"],
+  ["rundll32.exe", "rundll32.exe"],
+  ["rundll32", "rundll32.exe"],
+  ["wscript.exe", "wscript.exe"],
+  ["wscript", "wscript.exe"],
+  ["cscript.exe", "cscript.exe"],
+  ["cscript", "cscript.exe"],
+  ["mshta.exe", "mshta.exe"],
+  ["mshta", "mshta.exe"],
+  ["conhost.exe", "conhost.exe"],
+  ["conhost", "conhost.exe"],
+]);
+
+function splitHeadToken(command) {
+  const trimmed = String(command ?? "").trim();
+  if (!trimmed) return { head: "", rest: "" };
+  if (trimmed.startsWith('"')) {
+    const end = trimmed.indexOf('"', 1);
+    if (end >= 0) {
+      return { head: trimmed.slice(1, end).trim(), rest: trimmed.slice(end + 1).trimStart() };
+    }
+    return splitHeadToken(trimmed.slice(1));
+  }
+  const exeMatch = trimmed.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr)(?::[^\s"]+)?(?=\s|$)/i);
+  if (exeMatch) {
+    return { head: exeMatch[0], rest: trimmed.slice(exeMatch[0].length).trimStart() };
+  }
+  const ws = trimmed.search(/\s/);
+  if (ws < 0) return { head: trimmed, rest: "" };
+  return { head: trimmed.slice(0, ws), rest: trimmed.slice(ws).trimStart() };
+}
+
+function unwrapOuterQuotes(text) {
+  let s = text.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    const q = s[0];
+    // Only unwrap if it wraps an entire subcommand (not a single path followed by unquoted args).
+    const firstClose = s.indexOf(q, 1);
+    if (firstClose === s.length - 1) {
+      return s.slice(1, -1).trim();
+    }
+    // cmd.exe /c ""C:\Path\tool.exe" --arg" has doubled/nested quotes at start and end.
+    if (s.startsWith('""') && s.endsWith('"')) {
+      return s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
+function stripCmdPrefix(rest) {
+  let s = rest.trim();
+  while (s) {
+    const m = s.match(/^\/(?:[ckqdsau]|[evf]:(?:on|off)|t:[0-9a-f]{1,2})(?=\s|$)/i);
+    if (!m) break;
+    s = s.slice(m[0].length).trimStart();
+  }
+  s = unwrapOuterQuotes(s);
+  // Handle `cmd /c start "" /b "C:\...\tool.exe"`
+  const startMatch = s.match(/^start(?=\s)/i);
+  if (startMatch) {
+    s = s.slice(startMatch[0].length).trimStart();
+    let skippedTitle = false;
+    while (s) {
+      const sw = s.match(/^\/(?:b|min|max|wait|i|separate|shared|low|normal|high|realtime|abovenormal|belownormal)(?=\s|$)/i);
+      if (sw) {
+        s = s.slice(sw[0].length).trimStart();
+        continue;
+      }
+      const dirSw = s.match(/^\/d\s+(?:"[^"]*"|\S+)(?=\s|$)/i);
+      if (dirSw) {
+        s = s.slice(dirSw[0].length).trimStart();
+        continue;
+      }
+      if (!skippedTitle && s.startsWith('""')) {
+        skippedTitle = true;
+        s = s.slice(2).trimStart();
+        continue;
+      }
+      if (!skippedTitle && s.startsWith('"')) {
+        // If a quoted window title precedes another argument, skip the title.
+        const end = s.indexOf('"', 1);
+        if (end > 0) {
+          const after = s.slice(end + 1).trimStart();
+          const titleCandidate = s.slice(1, end);
+          if (after && !/\.(?:exe|com|bat|cmd|sys|dll|scr|msi|hta|vbs|js|ps1)(?::[^\s"]+)?$/i.test(titleCandidate)) {
+            skippedTitle = true;
+            s = after;
+            continue;
+          }
+        }
+      }
+      break;
+    }
+  }
+  return s;
+}
+
+function stripPowerShellPrefix(rest) {
+  let s = rest.trim();
+  const valueFlags = new Set([
+    "windowstyle", "w", "executionpolicy", "ep", "inputformat", "outputformat",
+    "workingdirectory", "wd", "configurationname", "custompipename", "settingsfile",
+  ]);
+  const boolFlags = new Set([
+    "noprofile", "nop", "noninteractive", "noni", "nologo", "nol",
+    "noexit", "noe", "sta", "mta", "interactive", "login", "l",
+  ]);
+  while (s.startsWith("-") || s.startsWith("/")) {
+    const ws = s.search(/\s/);
+    const rawFlag = (ws < 0 ? s : s.slice(0, ws)).slice(1).toLowerCase();
+    const afterFlag = ws < 0 ? "" : s.slice(ws).trimStart();
+    if (rawFlag === "command" || rawFlag === "c" || rawFlag === "file" || rawFlag === "f") {
+      s = afterFlag;
+      break;
+    }
+    if (rawFlag === "encodedcommand" || rawFlag === "e" || rawFlag === "ec" || rawFlag === "enc") {
+      return "";
+    }
+    if (boolFlags.has(rawFlag)) {
+      s = afterFlag;
+      continue;
+    }
+    if (valueFlags.has(rawFlag)) {
+      const next = splitHeadToken(afterFlag);
+      s = next.rest;
+      continue;
+    }
+    break;
+  }
+  s = unwrapOuterQuotes(s);
+  // Strip PowerShell call operators (`& 'path'`, `. 'path'`) or Start-Process / saps / start
+  if (/^[&.]\s+/.test(s)) {
+    s = s.slice(1).trimStart();
+  } else {
+    const sp = s.match(/^(?:start-process|saps|start)(?=\s)/i);
+    if (sp) {
+      s = s.slice(sp[0].length).trimStart();
+      const fp = s.match(/^-(?:filepath|path)(?=\s)/i);
+      if (fp) s = s.slice(fp[0].length).trimStart();
+    }
+  }
+  return s;
+}
+
+function stripScriptHostPrefix(rest) {
+  let s = rest.trim();
+  while (s.startsWith("//") || s.startsWith("/") || s.startsWith("-")) {
+    const ws = s.search(/\s/);
+    if (ws < 0) return "";
+    s = s.slice(ws).trimStart();
+  }
+  return s;
+}
+
+function stripConhostPrefix(rest) {
+  let s = rest.trim();
+  while (s) {
+    if (s === "--") return "";
+    if (s.startsWith("-- ")) {
+      s = s.slice(3).trimStart();
+      break;
+    }
+    const kv = s.match(/^--(?:width|height)\s+\S+(?=\s|$)/i);
+    if (kv) {
+      s = s.slice(kv[0].length).trimStart();
+      continue;
+    }
+    const sw = s.match(/^(?:--headless|-forcev1|0x[0-9a-f]+)(?=\s|$)/i);
+    if (sw) {
+      s = s.slice(sw[0].length).trimStart();
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
+function extractTargetExecutable(payload, isRundll32) {
+  const s = String(payload ?? "").trim();
+  if (!s) return "";
+  if (s.startsWith('"') || s.startsWith("'")) {
+    const q = s[0];
+    const end = s.indexOf(q, 1);
+    if (end > 1) {
+      let target = s.slice(1, end).trim();
+      if (isRundll32) {
+        const comma = target.indexOf(",");
+        if (comma > 0) target = target.slice(0, comma).trim();
+      }
+      return target;
+    }
+  }
+  if (isRundll32) {
+    const first = s.split(/\s+/)[0] ?? "";
+    const comma = first.indexOf(",");
+    return (comma > 0 ? first.slice(0, comma) : first).replace(/^["']+|["']+$/g, "").trim();
+  }
+  const exeMatch = s.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr|msi|hta|vbs|js|ps1)(?::[^\s"'`,]+)?(?=\s|,|$)/i);
+  if (exeMatch) return exeMatch[0].trim();
+  const token = s.split(/\s+/)[0] ?? "";
+  if (!/^[/-]/.test(token) && (token.includes("\\") || token.includes("/") || token.includes("."))) {
+    return token.replace(/^["']+|["']+$/g, "").trim();
+  }
+  return "";
+}
+
+/**
+ * Detect whether a Windows command line launches an executable indirectly
+ * through a known command wrapper (cmd.exe, powershell.exe, pwsh.exe,
+ * rundll32.exe, wscript.exe, cscript.exe, mshta.exe, conhost.exe).
+ * Returns `{ wrapper, executable }` or `null` when not wrapped or when no
+ * target executable can be safely extracted. Pure and fail-soft.
+ */
+export function extractWrappedExecutable(commandLine, depth = 0) {
+  if (depth >= 3) return null;
+  const raw = String(commandLine ?? "").trim();
+  if (!raw) return null;
+  const { head, rest } = splitHeadToken(raw);
+  if (!head || !rest) return null;
+  const wrapper = COMMAND_WRAPPERS.get(windowsBasename(head).toLowerCase());
+  if (!wrapper) return null;
+
+  let payload = rest;
+  if (wrapper === "cmd.exe") payload = stripCmdPrefix(rest);
+  else if (wrapper === "powershell.exe" || wrapper === "pwsh.exe") payload = stripPowerShellPrefix(rest);
+  else if (wrapper === "wscript.exe" || wrapper === "cscript.exe") payload = stripScriptHostPrefix(rest);
+  else if (wrapper === "conhost.exe") payload = stripConhostPrefix(rest);
+
+  if (!payload) return null;
+
+  // Support nested wrapper chains (e.g. cmd.exe /c powershell.exe -c "...")
+  if (wrapper !== "rundll32.exe") {
+    const nested = extractWrappedExecutable(payload, depth + 1);
+    if (nested) {
+      return { wrapper: `${wrapper} -> ${nested.wrapper}`, executable: nested.executable };
+    }
+  }
+
+  const executable = extractTargetExecutable(payload, wrapper === "rundll32.exe");
+  if (!executable) return null;
+  return { wrapper, executable };
+}
+
 /** Directory part of a Windows path including the trailing separator. */
 export function windowsDirname(path) {
   const s = String(path ?? "");
