@@ -93,3 +93,24 @@ test("shipped task rule count follows catalog entries and IDs are stable and uni
   assert.equal(new Set(rules.map((rule) => rule.id)).size, rules.length);
   for (const rule of rules) assert.deepEqual(rule.tags, ["rmm_sentinel.catalog"]);
 });
+
+test("process and service rules escape backslashes and question marks consistently", () => {
+  const wildTool = {
+    ...tool,
+    artifacts: {
+      processes: ["*agent.exe", "tool?.exe"],
+      services: ["Svc?One*", "Org\\Svc"],
+    },
+  };
+  const rules = sigmaRulesForTool(wildTool, catalog);
+  const proc = rules.find((r) => r.logsource.category === "process_creation");
+  const svc = rules.find((r) => r.logsource.service === "system");
+
+  assert.equal(matchesRule(proc, { Image: "C:\\Program Files\\Vendor\\myagent.exe" }), true);
+  assert.equal(matchesRule(proc, { Image: "C:\\Temp\\tool?.exe" }), true);
+  assert.equal(matchesRule(proc, { Image: "C:\\Temp\\toolX.exe" }), false);
+
+  assert.equal(matchesRule(svc, { EventID: 7045, ServiceName: "Svc?OneAlpha" }), true);
+  assert.equal(matchesRule(svc, { EventID: 7045, ServiceName: "SvcXOneAlpha" }), false);
+  assert.equal(matchesRule(svc, { EventID: 7045, ServiceName: "Org\\Svc" }), true);
+});

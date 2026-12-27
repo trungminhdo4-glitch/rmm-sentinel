@@ -26,7 +26,7 @@ export const PROBES = {
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object Name,ExecutablePath | ConvertTo-Csv -NoTypeInformation",
+      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object Name,ExecutablePath,CommandLine | ConvertTo-Csv -NoTypeInformation",
     ],
     encoding: "utf8",
     timeoutMs: 120000,

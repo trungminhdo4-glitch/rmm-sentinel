@@ -108,7 +108,7 @@ export function sigmaRulesForTool(tool, catalog) {
       logsource: { product: "windows", category: "process_creation" },
       detection: {
         selection_process_name: {
-          "Image|endswith": artifacts.processes.map((p) => `\\${p}`),
+          "Image|endswith": artifacts.processes.map((p) => sigmaPattern(`\\${p}`)),
         },
         condition: "selection_process_name",
       },
@@ -128,7 +128,7 @@ export function sigmaRulesForTool(tool, catalog) {
       detection: {
         selection_event: { EventID: 7045 },
         selection_service_name: {
-          ServiceName: artifacts.services,
+          ServiceName: artifacts.services.map(sigmaPattern),
         },
         condition: "selection_event and selection_service_name",
       },
@@ -146,11 +146,11 @@ export function sigmaRulesForTool(tool, catalog) {
     const detection = { selection_event: { EventID: 4698 } };
     if (leafNames.length) {
       detection.selection_task_leaf = {
-        "TaskName|endswith": leafNames.map((name) => sigmaTaskPattern(`\\${name}`)),
+        "TaskName|endswith": leafNames.map((name) => sigmaPattern(`\\${name}`)),
       };
     }
     if (taskPaths.length) {
-      detection.selection_task_path = { TaskName: taskPaths.map(sigmaTaskPattern) };
+      detection.selection_task_path = { TaskName: taskPaths.map(sigmaPattern) };
     }
     detection.condition = "selection_event and 1 of selection_task_*";
     rules.push({
@@ -169,10 +169,14 @@ export function sigmaRulesForTool(tool, catalog) {
   return rules;
 }
 
-// Catalog '*' is a wildcard; '?' and backslashes are literal. Sigma also
-// reserves '?' and uses backslashes to escape wildcards and backslashes.
-function sigmaTaskPattern(value) {
-  return value.replace(/\\/g, "\\\\").replace(/\?/g, "\\?");
+/**
+ * Escape a catalog pattern for Sigma string matching:
+ * catalog '*' stays a Sigma wildcard, while literal '\' and '?' are escaped
+ * so Sigma backends treat them literally (including leading path separators
+ * before a '*' wildcard, e.g. '\*agent.exe' -> '\\*agent.exe').
+ */
+export function sigmaPattern(value) {
+  return String(value ?? "").replace(/\\/g, "\\\\").replace(/\?/g, "\\?");
 }
 
 /** All Sigma rules for the catalog, as a YAML document (--- separated). */

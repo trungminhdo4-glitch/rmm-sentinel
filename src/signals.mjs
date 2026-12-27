@@ -55,6 +55,13 @@ export const SIGNAL_RULES = [
     why: "More RMM tool families than the configured threshold are installed on this host. Sprawl itself is not malicious, but every additional family widens the remote-access surface.",
     falsepositives: ["MSP-managed hosts that legitimately run several client agent families"],
   },
+  {
+    id: "RS-SIG-006",
+    title: "RMM binary launched indirectly via a Windows command wrapper",
+    severity: "high",
+    why: "A catalogued RMM binary is invoked through a Windows command wrapper (cmd.exe, powershell.exe, pwsh.exe, rundll32.exe, wscript.exe, cscript.exe, mshta.exe, or conhost.exe). Threat actors commonly wrap RMM launches to evade simple image-name rules or run ad-hoc payloads; legitimate deployment scripts may occasionally do the same.",
+    falsepositives: ["IT deployment or troubleshooting scripts that invoke an approved RMM agent through cmd.exe or PowerShell"],
+  },
 ];
 
 export const DEFAULT_MANY_FAMILIES_THRESHOLD = 4;
@@ -80,13 +87,13 @@ export function evaluateSignals(catalog, inventory, opts = {}) {
         const pathname = ev.path;
         if (pathname) {
           if (hasTypicalInstallDirs(tool) && !isTypicalInstallPath(pathname, tool)) {
-            findings.push(makeFinding("RS-SIG-001", tool, `service binary at ${pathname}`));
+            findings.push(makeFinding("RS-SIG-001", tool, `service binary at ${pathname}`, ev));
           }
           if (tool.artifacts?.processes?.length) {
             const base = windowsBasename(pathname);
             if (base && !anyMatchProcesses(tool, base)) {
               findings.push(
-                makeFinding("RS-SIG-003", tool, `service binary '${base}' is not in the catalogued process list`),
+                makeFinding("RS-SIG-003", tool, `service binary '${base}' is not in the catalogued process list`, ev),
               );
             }
           }
@@ -95,14 +102,24 @@ export function evaluateSignals(catalog, inventory, opts = {}) {
       if (ev.kind === "process") {
         const path = ev.path;
         if (path && isUserWritablePath(path)) {
-          findings.push(makeFinding("RS-SIG-002", tool, `process running from ${path}`));
+          findings.push(makeFinding("RS-SIG-002", tool, `process running from ${path}`, ev));
         }
       }
       if (ev.kind === "uninstall") {
         const loc = ev.path;
         if (loc && hasTypicalInstallDirs(tool) && !isTypicalInstallPath(loc, tool)) {
-          findings.push(makeFinding("RS-SIG-004", tool, `uninstall location ${loc}`));
+          findings.push(makeFinding("RS-SIG-004", tool, `uninstall location ${loc}`, ev));
         }
+      }
+      if (ev.wrapper) {
+        findings.push(
+          makeFinding(
+            "RS-SIG-006",
+            tool,
+            `${ev.kind} launched indirectly via ${ev.wrapper}${ev.path ? ` -> ${ev.path}` : ""}`,
+            ev,
+          ),
+        );
       }
     }
   }
@@ -134,9 +151,9 @@ function ruleById(id) {
   return SIGNAL_RULES.find((r) => r.id === id);
 }
 
-function makeFinding(ruleId, tool, detail) {
+function makeFinding(ruleId, tool, detail, ev = null) {
   const rule = ruleById(ruleId);
-  return {
+  const finding = {
     rule_id: ruleId,
     title: rule.title,
     severity: rule.severity,
@@ -145,6 +162,10 @@ function makeFinding(ruleId, tool, detail) {
     why: rule.why,
     falsepositives: rule.falsepositives,
   };
+  if (ev?.path) finding.path = ev.path;
+  if (ev?.service) finding.service = ev.service;
+  if (ev?.wrapper) finding.wrapper = ev.wrapper;
+  return finding;
 }
 
 /**

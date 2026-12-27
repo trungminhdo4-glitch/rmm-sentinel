@@ -175,3 +175,34 @@ test("matchTool detects a service binary launched via an NTFS ADS suffix", () =>
   assert.ok(entry);
   assert.equal(entry.evidence[0].path, adsPath);
 });
+
+test("buildInventory detects indirectly-launched RMM binaries via cmd/powershell/rundll32 without benign FPs", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const { probes } = collectProbes(fakeRunner({
+    "process-list": [
+      '"Name","ExecutablePath","CommandLine"',
+      '"cmd.exe","C:\\Windows\\System32\\cmd.exe","cmd.exe /c ""C:\\Users\\Public\\quickrmm_agent.exe"" --bg"',
+      '"powershell.exe","C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","powershell.exe -Command ""Write-Host \'Checking SynthRMM.exe\'"""',
+      '"conhost.exe","C:\\Windows\\System32\\conhost.exe","conhost.exe 0xffffffff -ForceV1"',
+      '"rundll32.exe","C:\\Windows\\System32\\rundll32.exe","rundll32.exe shell32.dll,Control_RunDLL"',
+    ].join("\n"),
+    "service-list": [
+      '"Name","DisplayName","PathName","State","StartMode"',
+      '"WrappedSvc","Wrapped","powershell.exe -NoProfile -Command ""& \'C:\\Temp\\SynthRMM.exe\'""","Running","Auto"',
+    ].join("\n"),
+  }));
+  const doc = buildInventory(catalog, probes);
+  const ids = doc.inventory.map((e) => e.tool_id);
+  assert.deepEqual(ids, ["quickrmm", "synthrmm"]);
+
+  const quick = doc.inventory.find((e) => e.tool_id === "quickrmm");
+  assert.equal(quick.evidence.length, 1);
+  assert.equal(quick.evidence[0].wrapper, "cmd.exe");
+  assert.equal(quick.evidence[0].path, "C:\\Users\\Public\\quickrmm_agent.exe");
+
+  const synth = doc.inventory.find((e) => e.tool_id === "synthrmm");
+  assert.equal(synth.evidence.length, 1);
+  assert.equal(synth.evidence[0].kind, "service");
+  assert.equal(synth.evidence[0].wrapper, "powershell.exe");
+  assert.equal(synth.evidence[0].path, "C:\\Temp\\SynthRMM.exe");
+});

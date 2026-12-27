@@ -52,11 +52,12 @@ Scope of v0.1:
 
 | Surface | What is checked |
 | --- | --- |
-| Processes | names matched against 237 catalogued RMM families (wildcard-aware, case-insensitive) |
-| Services | service names and binary paths, including paths followed by arguments, quoted or not |
+| Processes | names and command lines matched against 237 catalogued RMM families (wildcard-aware, case-insensitive, including indirect launches via `cmd.exe`/`powershell.exe`/`pwsh.exe`/`rundll32.exe`/`wscript.exe`/`cscript.exe`/`mshta.exe`/`conhost.exe`) |
+| Services | service names and binary paths, including paths followed by arguments (quoted or unquoted), NTFS ADS suffixes, and command wrappers |
 | Uninstall entries | display names vs. catalog uninstall-key names |
 | Scheduled tasks | task names against catalogued task names (`schtasks /query`) |
-| Abuse signals | RS-SIG-001..005 heuristics (below), severity-ordered, `--fail-on` gate |
+| Abuse signals | RS-SIG-001..006 heuristics (below), severity-ordered, `--allowlist` FP reduction, `--fail-on` gate |
+| Baseline diff | `diff <baseline.json> <current.json>` offline comparison for new/removed tools, path/wrapper drift, and risk escalations |
 | IOC generator | process names, service names, task names, uninstall keys, install paths → JSON/CSV/Sigma |
 
 Signal rules (heuristic, for human review — never verdicts):
@@ -68,6 +69,7 @@ Signal rules (heuristic, for human review — never verdicts):
 | RS-SIG-003 | medium | service whose binary name is not catalogued for the tool |
 | RS-SIG-004 | low | uninstall entry pointing outside documented install locations |
 | RS-SIG-005 | info | many distinct RMM families present (threshold configurable, default 4) |
+| RS-SIG-006 | high | RMM binary launched indirectly via a Windows command wrapper (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `rundll32.exe`, `wscript.exe`, `cscript.exe`, `mshta.exe`, `conhost.exe`) |
 
 What RMM-Sentinel deliberately does **not** do: execute scanned binaries,
 modify services/tasks/files, reach out to the network, or write to disk
@@ -214,23 +216,56 @@ No runtime dependencies, no configuration files, no telemetry.
 ## Usage
 
 ```console
-node rmm-sentinel.mjs scan      read-only RMM inventory of this Windows host
-node rmm-sentinel.mjs signals   abuse-signal heuristics over the inventory
-node rmm-sentinel.mjs ioc       IOC / Sigma generator (offline, catalog only)
-node rmm-sentinel.mjs tools     list the shipped catalog
-node rmm-sentinel.mjs version   print the version
+node rmm-sentinel.mjs scan                                read-only RMM inventory of this Windows host
+node rmm-sentinel.mjs signals                             abuse-signal heuristics over the inventory
+node rmm-sentinel.mjs diff <baseline.json> <current.json> compare two JSON scan snapshots (offline)
+node rmm-sentinel.mjs ioc                                 IOC / Sigma generator (offline, catalog only)
+node rmm-sentinel.mjs tools                               list the shipped catalog
+node rmm-sentinel.mjs version                             print the version
 ```
 
 Important flags:
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--format` | `text` | `text`/`json` for scan/signals; `json`/`csv`/`sigma` for ioc |
+| `--format` | `text` | `text`/`json` for scan/signals/diff/tools; `json`/`csv`/`sigma` for ioc |
 | `--out` | — | **the only** filesystem write; opt-in by flag |
-| `--fail-on` | `high` | minimum signal severity that exits 1 (`info`, `low`, `medium`, `high`) |
+| `--fail-on` | `high` | minimum signal/escalation severity that exits 1 (`info`, `low`, `medium`, `high`) |
 | `--catalog` | `data/rmm-catalog.json` | alternative catalog JSON (validated, fail-closed) |
+| `--allowlist` | — | authorized RMM policy JSON (`rmm-sentinel-allowlist/1`) for `signals` and `diff` |
 | `--many-families-threshold` | `4` | RS-SIG-005 threshold |
 | `--require-complete` | off | exit 2 for `scan` or `signals` when a probe fails or rows are skipped |
+
+### Baseline diff & contextual allowlist
+
+Capture a baseline snapshot, then compare later scans offline to detect newly
+appeared tools, path/wrapper drift, or risk escalations:
+
+```console
+node rmm-sentinel.mjs scan --format json --out baseline.json
+node rmm-sentinel.mjs diff baseline.json current.json --allowlist policy.json --fail-on medium
+```
+
+Example allowlist policy (`policy.json`):
+
+```json
+{
+  "schema": "rmm-sentinel-allowlist/1",
+  "allowed": [
+    {
+      "tool_id": "teamviewer",
+      "reason": "Corporate IT helpdesk standard",
+      "paths": ["C:\\Program Files\\TeamViewer\\*", "D:\\CorpTools\\TeamViewer\\*"],
+      "services": ["TeamViewer"],
+      "allow_wrappers": false
+    }
+  ]
+}
+```
+
+Every suppressed signal is still recorded in `suppressed_signals` for auditability;
+user-writable execution (`RS-SIG-002`) and indirect wrapper launches (`RS-SIG-006`)
+are never suppressed unless explicitly covered by `paths` / `allow_wrappers: true`.
 
 Exit codes: **0** — clean / no signal at or above `--fail-on`;
 **1** — signals at or above `--fail-on` (JSON mode sends the warning to stderr);
@@ -254,10 +289,11 @@ node rmm-sentinel.mjs ioc --catalog test/fixtures/catalog-mini.json --format sig
 
 The pack contains process-creation rules, System service-installation rules
 (EventID 7045), and Security scheduled-task creation rules (EventID 4698) for
-tools with the corresponding catalog artifacts. Task rules match a catalogued
-bare name at the final `TaskName` path segment, including tasks in folders;
-catalogued full paths match the whole field. Matching is case-insensitive and
-preserves the catalog's `*` wildcard. A literal `?` remains literal.
+tools with the corresponding catalog artifacts. All emitted selectors escape
+literal backslashes (`\\`) and question marks (`\?`) consistently while
+preserving the catalog's `*` wildcard. Task rules match a catalogued bare name
+at the final `TaskName` path segment, including tasks in folders; catalogued
+full paths match the whole field. Matching is case-insensitive.
 
 For 4698 events, enable successful **Audit Other Object Access Events** and
 collect the Windows Security channel; see Microsoft's

@@ -6,6 +6,7 @@ import {
   clip,
   expandWinVars,
   extractServiceExecutable,
+  extractWrappedExecutable,
   hasTypicalInstallDirs,
   ikey,
   isTypicalInstallPath,
@@ -201,4 +202,39 @@ test("isUserWritablePath catches %TEMP%, %TMP%, $Recycle.Bin, and traversal into
   assert.equal(isUserWritablePath("C:\\$Recycle.Bin\\S-1-5-21-1234\\agent.exe"), true);
   assert.equal(isUserWritablePath("C:\\Program Files\\Tool\\..\\..\\Users\\Public\\agent.exe"), true);
   assert.equal(isUserWritablePath("C:\\Temp\\..\\Program Files\\Tool\\agent.exe"), false);
+});
+
+test("extractWrappedExecutable extracts targets from Windows command wrappers safely", () => {
+  const cases = [
+    ['cmd.exe /c "C:\\Temp\\AnyDesk.exe" --silent', { wrapper: "cmd.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+    ['C:\\Windows\\System32\\cmd.exe /c C:\\Program Files\\SynthRMM\\SynthRMM.exe --run', { wrapper: "cmd.exe", executable: "C:\\Program Files\\SynthRMM\\SynthRMM.exe" }],
+    ['cmd /c start "" /b "C:\\Users\\Public\\quickrmm_agent.exe"', { wrapper: "cmd.exe", executable: "C:\\Users\\Public\\quickrmm_agent.exe" }],
+    ['powershell.exe -NoProfile -WindowStyle Hidden -Command "& \'C:\\Users\\Public\\ScreenConnect.Client.exe\'"', { wrapper: "powershell.exe", executable: "C:\\Users\\Public\\ScreenConnect.Client.exe" }],
+    ['pwsh.exe -c "Start-Process -FilePath \'C:\\Temp\\AnyDesk.exe\'"', { wrapper: "pwsh.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+    ['powershell.exe -File "C:\\Temp\\AnyDesk.exe"', { wrapper: "powershell.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+    ['rundll32.exe "C:\\Users\\Public\\AnyDesk.exe",EntryPoint', { wrapper: "rundll32.exe", executable: "C:\\Users\\Public\\AnyDesk.exe" }],
+    ['C:\\Windows\\System32\\rundll32.exe C:\\Users\\Public\\rmm_helper.dll,Start', { wrapper: "rundll32.exe", executable: "C:\\Users\\Public\\rmm_helper.dll" }],
+    ['wscript.exe //B //Nologo "C:\\Temp\\AnyDesk.exe"', { wrapper: "wscript.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+    ['cscript.exe //Nologo C:\\Temp\\quickrmm_agent.exe', { wrapper: "cscript.exe", executable: "C:\\Temp\\quickrmm_agent.exe" }],
+    ['mshta.exe "C:\\Temp\\AnyDesk.exe"', { wrapper: "mshta.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+    ['conhost.exe --headless "C:\\Temp\\quickrmm_agent.exe" --bg', { wrapper: "conhost.exe", executable: "C:\\Temp\\quickrmm_agent.exe" }],
+    ['cmd.exe /c powershell.exe -Command "& \'C:\\Temp\\AnyDesk.exe\'"', { wrapper: "cmd.exe -> powershell.exe", executable: "C:\\Temp\\AnyDesk.exe" }],
+  ];
+  for (const [cmd, expected] of cases) {
+    assert.deepEqual(extractWrappedExecutable(cmd), expected, cmd);
+  }
+
+  // Non-wrappers and benign wrapper commands without executable targets return null
+  for (const benign of [
+    '"C:\\Program Files\\SynthRMM\\SynthRMM.exe" --service',
+    "cmd.exe",
+    "cmd.exe /c dir",
+    'powershell.exe -Command "Write-Host \'Checking AnyDesk.exe\'"',
+    "powershell.exe -EncodedCommand SQBFAFgA",
+    "conhost.exe 0xffffffff -ForceV1",
+    "",
+    null,
+  ]) {
+    assert.equal(extractWrappedExecutable(benign), null, String(benign));
+  }
 });

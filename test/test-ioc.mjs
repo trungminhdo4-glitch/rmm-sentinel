@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildIocs, iocCsv, iocJson, sigmaRulesForTool, sigmaYaml, uuid5 } from "../src/ioc.mjs";
+import { buildIocs, iocCsv, iocJson, sigmaPattern, sigmaRulesForTool, sigmaYaml, uuid5 } from "../src/ioc.mjs";
 import { loadCatalog } from "../src/catalog.mjs";
 
 const catalog = loadCatalog("test/fixtures/catalog-mini.json");
@@ -84,7 +84,7 @@ test("sigma rules for a tool: process rule", () => {
   assert.ok(proc, JSON.stringify(rules.map((r) => r.title)));
   assert.equal(proc.logsource.product, "windows");
   assert.equal(proc.logsource.category, "process_creation");
-  assert.deepEqual(proc.detection.selection_process_name["Image|endswith"], ["\\synthrmm.exe"]);
+  assert.deepEqual(proc.detection.selection_process_name["Image|endswith"], ["\\\\synthrmm.exe"]);
   assert.equal(proc.level, "medium");
   assert.match(proc.description, /Presence is not evidence of misuse/);
 });
@@ -118,4 +118,34 @@ test("sigmaYaml has no invented values: every Image endswith exists in the catal
   const ends = [...text.matchAll(/\\([\w.*()-]+\.exe)/g)].map((m) => m[1]);
   const known = new Set(real.tools.flatMap((t) => t.artifacts?.processes ?? []));
   for (const e of ends) assert.ok(known.has(e), `invented process name: ${e}`);
+});
+
+test("sigmaPattern escapes backslashes and question marks consistently while preserving '*' wildcards", () => {
+  assert.equal(sigmaPattern("\\*agent.exe"), "\\\\*agent.exe");
+  assert.equal(sigmaPattern("\\tool?.exe"), "\\\\tool\\?.exe");
+  assert.equal(sigmaPattern("Svc\\Name?1*"), "Svc\\\\Name\\?1*");
+
+  const trickyTool = {
+    id: "tricky",
+    name: "TrickyRMM",
+    artifacts: {
+      processes: ["*agent.exe", "tool?.exe"],
+      services: ["Tricky?Svc*", "Dir\\Svc"],
+      scheduled_tasks: ["\\Corp\\Task?1", "*Update"],
+    },
+  };
+  const rules = sigmaRulesForTool(trickyTool, catalog);
+  const proc = rules.find((r) => r.detection.selection_process_name);
+  const svc = rules.find((r) => r.detection.selection_service_name);
+  const task = rules.find((r) => r.detection.selection_task_leaf);
+  assert.deepEqual(proc.detection.selection_process_name["Image|endswith"], ["\\\\*agent.exe", "\\\\tool\\?.exe"]);
+  assert.deepEqual(svc.detection.selection_service_name.ServiceName, ["Tricky\\?Svc*", "Dir\\\\Svc"]);
+  assert.deepEqual(task.detection.selection_task_leaf["TaskName|endswith"], ["\\\\*Update"]);
+  assert.deepEqual(task.detection.selection_task_path.TaskName, ["\\\\Corp\\\\Task\\?1"]);
+
+  // Emitted YAML must keep double-quoted strings parseable as JSON strings
+  const yaml = sigmaYaml({ ...catalog, tools: [trickyTool] });
+  for (const m of yaml.matchAll(/- (".*")$/gm)) {
+    assert.doesNotThrow(() => JSON.parse(m[1]), `invalid YAML quoted string: ${m[1]}`);
+  }
 });

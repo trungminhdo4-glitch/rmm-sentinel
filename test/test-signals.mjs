@@ -300,3 +300,35 @@ test("RS-SIG-003 and RS-SIG-001 gate independently on catalogued processes and a
   assert.ok(customSigs.some((f) => f.rule_id === "RS-SIG-001"));
   assert.ok(customSigs.some((f) => f.rule_id === "RS-SIG-004"));
 });
+
+test("RS-SIG-006: indirectly-launched RMM binary via wrapper is flagged high", () => {
+  const findings = evaluateSignals(
+    catalog,
+    inv("quickrmm", [
+      {
+        kind: "process",
+        detail: "process cmd.exe launches C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe (via cmd.exe)",
+        path: "C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe",
+        wrapper: "cmd.exe",
+      },
+    ]),
+  );
+  const hit = findings.find((f) => f.rule_id === "RS-SIG-006");
+  assert.ok(hit, JSON.stringify(findings));
+  assert.equal(hit.severity, "high");
+  assert.equal(hit.wrapper, "cmd.exe");
+});
+
+test("RS-SIG-006: direct RMM launch without a wrapper is not flagged", () => {
+  const findings = evaluateSignals(
+    catalog,
+    inv("quickrmm", [
+      {
+        kind: "process",
+        detail: "process quickrmm_agent.exe at C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe",
+        path: "C:\\ProgramData\\QuickRMM\\quickrmm_agent.exe",
+      },
+    ]),
+  );
+  assert.ok(!findings.some((f) => f.rule_id === "RS-SIG-006"));
+});
