@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import {
   expandWinVars,
+  extractWrappedExecutable,
   isTypicalInstallPath,
   isUserWritablePath,
   parseCsv,
@@ -21,7 +22,9 @@ import {
 } from "../src/parse.mjs";
 import { buildInventory } from "../src/scan.mjs";
 import { evaluateSignals } from "../src/signals.mjs";
-import { buildIocs, iocCsv, iocJson, sigmaYaml } from "../src/ioc.mjs";
+import { buildIocs, iocCsv, iocJson, sigmaPattern, sigmaYaml } from "../src/ioc.mjs";
+import { pathMatchesPolicy } from "../src/allowlist.mjs";
+import { diffInventories } from "../src/diff.mjs";
 import { validateCatalog } from "../src/catalog.mjs";
 import { loadCatalog } from "../src/catalog.mjs";
 
@@ -105,6 +108,23 @@ test("path helpers never throw on mutated input", () => {
     assert.ok(isUserWritablePath(text) === true || isUserWritablePath(text) === false);
     const prefix = typicalDirPrefix(text);
     assert.ok(prefix === null || typeof prefix === "string");
+    const wrapped = extractWrappedExecutable(text);
+    assert.ok(wrapped === null || (typeof wrapped.wrapper === "string" && typeof wrapped.executable === "string"));
+    assert.equal(typeof sigmaPattern(text), "string");
+    assert.equal(typeof pathMatchesPolicy(text, ["C:\\Program Files\\Tool\\*"]), "boolean");
+  }
+});
+
+test("diffInventories survives mutated snapshots", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const rnd = prng(SEED + 7);
+  for (let i = 0; i < 400; i++) {
+    const detail = mutate(SEEDS[Math.floor(rnd() * SEEDS.length)] ?? "", rnd);
+    const base = { inventory: [{ tool_id: "synthrmm", tool_name: "SynthRMM", evidence: [{ kind: "process", detail, path: detail }] }] };
+    const curr = { inventory: [{ tool_id: "quickrmm", tool_name: "QuickRMM", evidence: [{ kind: "service", detail, path: detail }] }] };
+    const diff = diffInventories(base, curr, { catalog });
+    assert.ok(typeof diff.summary.added_tools === "number");
+    assert.ok(Array.isArray(diff.risk_escalations));
   }
 });
 
