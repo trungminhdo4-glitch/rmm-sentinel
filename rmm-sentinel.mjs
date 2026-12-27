@@ -14,43 +14,47 @@
 
 import process from "node:process";
 
+import { AllowlistError, applyAllowlistToSignals, loadAllowlist } from "./src/allowlist.mjs";
 import { CatalogError, loadCatalog, toolCount } from "./src/catalog.mjs";
+import { DiffError, diffFailsOn, diffInventories, loadSnapshot } from "./src/diff.mjs";
 import { iocCsv, iocJson, sigmaYaml } from "./src/ioc.mjs";
-import { renderInventoryText, renderIocText, renderSignalsText, writeIfOut } from "./src/report.mjs";
+import { renderDiffText, renderInventoryText, renderIocText, renderSignalsText, writeIfOut } from "./src/report.mjs";
 import { isWindows, runProbe } from "./src/runner.mjs";
 import { VERSION } from "./src/version.mjs";
 import { buildInventory, collectProbes } from "./src/scan.mjs";
 import { evaluateSignals, failsOn, SIGNAL_RULES } from "./src/signals.mjs";
 
-const VALUE_FLAGS = new Set(["format", "out", "fail-on", "catalog", "many-families-threshold"]);
+const VALUE_FLAGS = new Set(["format", "out", "fail-on", "catalog", "allowlist", "many-families-threshold"]);
 
 const USAGE = `RMM-Sentinel ${VERSION} - defensive, read-only RMM scanner
 
-usage: node rmm-sentinel.mjs <command> [flags]
+usage: node rmm-sentinel.mjs <command> [args] [flags]
 
 commands:
   scan       read-only RMM inventory (services, processes, uninstall entries, tasks)
   signals    abuse-signal heuristics over the inventory
+  diff       compare two JSON scan snapshots: diff <baseline.json> <current.json>
   ioc        IOC / detection-rule generator (offline, catalog only)
   tools      list the shipped catalog
   version    print the version
 
 flags:
-  --format <text|json>     output format (scan/signals/tools); ioc: json|csv|sigma
+  --format <text|json>     output format (scan/signals/diff/tools); ioc: json|csv|sigma
   --out <file>             opt-in: the ONLY filesystem write this tool ever does
-  --fail-on <info|low|medium|high>   exit 1 when a signal at/above this severity
-                                     exists (default: high)
+  --fail-on <info|low|medium|high>   exit 1 when a signal/escalation at/above this
+                                     severity exists (default: high)
   --catalog <file>         alternative catalog JSON (default: data/rmm-catalog.json)
-  --require-complete      scan/signals: exit 2 on failed probes or malformed rows
+  --allowlist <file>       authorized RMM policy JSON (signals/diff FP reduction)
+  --require-complete       scan/signals: exit 2 on failed probes or malformed rows
   --many-families-threshold <n>      RS-SIG-005 threshold (default: 4)
   --help                   this text
 
-Windows only for scan/signals. ioc/tools work on every platform.
+Windows only for scan/signals. diff/ioc/tools work on every platform.
 Scan changes nothing: probes are read-only queries (see src/runner.mjs).
 
-Exit codes: 0 = clean / below fail-on, 1 = signals at or above fail-on,
-2 = usage or runtime error (bad flags, unreadable catalog, non-Windows host,
-probe misconfiguration).
+Exit codes: 0 = clean / below fail-on, 1 = signals or escalations at or above
+fail-on, 2 = usage or runtime error (bad flags, unreadable catalog/allowlist/
+snapshot, non-Windows host, probe misconfiguration).
 `;
 
 function fail(message) {
@@ -156,9 +160,13 @@ function cmdSignals(flags, probe, windows) {
   if (threshold !== undefined && (!/^[0-9]+$/.test(flags["many-families-threshold"]) || !Number.isSafeInteger(threshold) || threshold < 1)) {
     return fail("--many-families-threshold must be a positive integer");
   }
+  const allowlist = flags.allowlist ? loadAllowlist(flags.allowlist) : null;
   const { probes, warnings } = collectProbes(probe);
   const doc = buildInventory(catalog, probes);
-  const signals = evaluateSignals(catalog, doc.inventory, { manyFamiliesThreshold: threshold });
+  const rawSignals = evaluateSignals(catalog, doc.inventory, { manyFamiliesThreshold: threshold });
+  const { signals, suppressed } = applyAllowlistToSignals(rawSignals, doc.inventory, allowlist, {
+    manyFamiliesThreshold: threshold,
+  });
   const failing = failsOn(signals, failOn);
   const out = {
     schema_version: "1.0",
@@ -170,6 +178,7 @@ function cmdSignals(flags, probe, windows) {
     rules: SIGNAL_RULES.map((r) => ({ id: r.id, severity: r.severity, title: r.title })),
     inventory_tools: doc.inventory.length,
     signals,
+    ...(allowlist ? { suppressed_signals: suppressed } : {}),
     failing_count: failing.length,
     probes_run: doc.probes_run,
     probes_failed: doc.probes_failed,
@@ -186,6 +195,53 @@ function cmdSignals(flags, probe, windows) {
   if (failing.length === 0) return 0;
   const warningStream = flags.format === "json" ? process.stderr : process.stdout;
   warningStream.write(`WARNING: ${failing.length} signal(s) at or above --fail-on ${failOn}\n`);
+  return 1;
+}
+
+function cmdDiff(flags, positionalArgs) {
+  if (positionalArgs.length !== 2) {
+    return fail("diff requires exactly two snapshot paths: diff <baseline.json> <current.json>");
+  }
+  const failOn = flags["fail-on"] ?? "high";
+  if (!(["info", "low", "medium", "high"].includes(failOn))) {
+    return fail(`--fail-on must be one of info|low|medium|high (got '${failOn}')`);
+  }
+  const threshold = flags["many-families-threshold"]
+    ? Number(flags["many-families-threshold"])
+    : undefined;
+  if (threshold !== undefined && (!/^[0-9]+$/.test(flags["many-families-threshold"]) || !Number.isSafeInteger(threshold) || threshold < 1)) {
+    return fail("--many-families-threshold must be a positive integer");
+  }
+  const catalog = loadValidatedCatalog(flags);
+  const allowlist = flags.allowlist ? loadAllowlist(flags.allowlist) : null;
+  const baselineDoc = loadSnapshot(positionalArgs[0]);
+  const currentDoc = loadSnapshot(positionalArgs[1]);
+  const diff = diffInventories(baselineDoc, currentDoc, {
+    catalog,
+    allowlist,
+    manyFamiliesThreshold: threshold,
+  });
+  const failing = diffFailsOn(diff, failOn);
+  const out = {
+    schema_version: "1.0",
+    generator: "rmm-sentinel",
+    generator_version: VERSION,
+    version: VERSION,
+    catalog_version: catalog.version,
+    fail_on: failOn,
+    baseline: positionalArgs[0],
+    current: positionalArgs[1],
+    ...diff,
+    failing_count: failing.length,
+  };
+  if (flags.format === "json") {
+    emit(flags, JSON.stringify(out, null, 2));
+  } else {
+    emit(flags, renderDiffText(out));
+  }
+  if (failing.length === 0) return 0;
+  const warningStream = flags.format === "json" ? process.stderr : process.stdout;
+  warningStream.write(`WARNING: ${failing.length} diff risk item(s) at or above --fail-on ${failOn}\n`);
   return 1;
 }
 
@@ -232,12 +288,17 @@ export function main(argv, { probe = runProbe, windows = isWindows() } = {}) {
   if (error) return fail(error);
   const command = positional[0];
   const extra = positional.slice(1);
-  if (extra.length > 0) return fail(`unexpected argument: '${extra[0]}' (commands take no positional arguments)`);
+  if (command !== "diff" && extra.length > 0) {
+    return fail(`unexpected argument: '${extra[0]}' (commands take no positional arguments)`);
+  }
   if (flags["require-complete"] && command !== "scan" && command !== "signals") {
     return fail("--require-complete is available for scan and signals");
   }
+  if (flags.allowlist && command !== "signals" && command !== "diff") {
+    return fail("--allowlist is available for signals and diff");
+  }
   const formats = command === "ioc" ? ["json", "csv", "sigma"]
-    : ["scan", "signals", "tools"].includes(command) ? ["text", "json"] : null;
+    : ["scan", "signals", "diff", "tools"].includes(command) ? ["text", "json"] : null;
   if (flags.format && formats && !formats.includes(flags.format)) {
     return fail(`--format for ${command} must be ${formats.join("|")} (got '${flags.format}')`);
   }
@@ -247,6 +308,8 @@ export function main(argv, { probe = runProbe, windows = isWindows() } = {}) {
         return cmdScan(flags, probe, windows);
       case "signals":
         return cmdSignals(flags, probe, windows);
+      case "diff":
+        return cmdDiff(flags, extra);
       case "ioc":
         return cmdIoc(flags);
       case "tools":
@@ -261,7 +324,9 @@ export function main(argv, { probe = runProbe, windows = isWindows() } = {}) {
         return fail(`unknown command: '${command}'`);
     }
   } catch (err) {
-    if (err instanceof CatalogError) return fail(err.message);
+    if (err instanceof CatalogError || err instanceof AllowlistError || err instanceof DiffError) {
+      return fail(err.message);
+    }
     return fail(`runtime error: ${err.message}`);
   }
 }
