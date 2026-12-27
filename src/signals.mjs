@@ -5,7 +5,13 @@
 // patterns", not "safe". Rule IDs RS-SIG-<NNN> are part of the public
 // contract (see RELEASING.md) and may only change with a MAJOR bump.
 
-import { isTypicalInstallPath, isUserWritablePath, windowsBasename, wildcardMatch } from "./parse.mjs";
+import {
+  hasTypicalInstallDirs,
+  isTypicalInstallPath,
+  isUserWritablePath,
+  windowsBasename,
+  wildcardMatch,
+} from "./parse.mjs";
 
 export const SIGNAL_SEVERITIES = ["info", "low", "medium", "high"];
 
@@ -72,15 +78,17 @@ export function evaluateSignals(catalog, inventory, opts = {}) {
     for (const ev of entry.evidence) {
       if (ev.kind === "service") {
         const pathname = ev.path;
-        if (pathname && tool.artifacts?.install_paths?.length) {
-          if (!isTypicalInstallPath(pathname, tool)) {
+        if (pathname) {
+          if (hasTypicalInstallDirs(tool) && !isTypicalInstallPath(pathname, tool)) {
             findings.push(makeFinding("RS-SIG-001", tool, `service binary at ${pathname}`));
           }
-          const base = windowsBasename(pathname);
-          if (base && !anyMatchProcesses(tool, base)) {
-            findings.push(
-              makeFinding("RS-SIG-003", tool, `service binary '${base}' is not in the catalogued process list`),
-            );
+          if (tool.artifacts?.processes?.length) {
+            const base = windowsBasename(pathname);
+            if (base && !anyMatchProcesses(tool, base)) {
+              findings.push(
+                makeFinding("RS-SIG-003", tool, `service binary '${base}' is not in the catalogued process list`),
+              );
+            }
           }
         }
       }
@@ -92,7 +100,7 @@ export function evaluateSignals(catalog, inventory, opts = {}) {
       }
       if (ev.kind === "uninstall") {
         const loc = ev.path;
-        if (loc && tool.artifacts?.install_paths?.length && !isTypicalInstallPath(loc, tool)) {
+        if (loc && hasTypicalInstallDirs(tool) && !isTypicalInstallPath(loc, tool)) {
           findings.push(makeFinding("RS-SIG-004", tool, `uninstall location ${loc}`));
         }
       }

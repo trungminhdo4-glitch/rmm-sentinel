@@ -161,3 +161,17 @@ test("buildInventory counts skipped malformed rows", () => {
   const doc = buildInventory(catalog, probes);
   assert.equal(doc.skipped_rows, 1);
 });
+
+test("matchTool detects a service binary launched via an NTFS ADS suffix", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const tool = catalog.tools.find((t) => t.id === "quickrmm");
+  const adsPath = "C:\\Users\\Public\\quickrmm_agent.exe:hidden";
+  const entry = matchTool(tool, {
+    processes: [],
+    services: [{ name: "SomeSvc", display: "", pathname: `${adsPath} --service`, state: "Running", startmode: "Auto" }],
+    uninstalls: [],
+    tasks: [],
+  });
+  assert.ok(entry);
+  assert.equal(entry.evidence[0].path, adsPath);
+});

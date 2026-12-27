@@ -106,19 +106,24 @@ export function parsePowerShellCsv(text, columns) {
   return { records, skipped: badArity };
 }
 
-/** Basename of a Windows path ('C:\\a\\b\\Tool.exe' -> 'Tool.exe'). */
+/** Basename of a Windows path ('C:\\a\\b\\Tool.exe' -> 'Tool.exe'). Strips trailing quotes and NTFS ADS ':stream'. */
 export function windowsBasename(path) {
   const s = String(path ?? "");
   const trimmed = s.replace(/"+$/, "");
   const idx = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
-  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  let base = idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  const adsStart = /^[a-z]:/i.test(base) ? 2 : 0;
+  const colon = base.indexOf(":", adsStart);
+  if (colon > adsStart) base = base.slice(0, colon);
+  return base;
 }
 
 /**
  * Executable part of a Win32_Service PathName command line. Quoted paths end
  * at the closing quote. Unquoted paths may contain spaces, so they end at the
- * first executable extension that is followed by whitespace or the end; with
- * no such extension the whole string is kept, because the boundary is unknown.
+ * first executable extension (with optional NTFS ADS suffix) that is followed
+ * by whitespace or the end; with no such extension the whole string is kept,
+ * because the boundary is unknown.
  */
 export function extractServiceExecutable(pathname) {
   let command = String(pathname ?? "").trim();
@@ -127,7 +132,7 @@ export function extractServiceExecutable(pathname) {
     if (end >= 0) return command.slice(1, end).trim();
     command = command.slice(1).trimStart();
   }
-  return command.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr)(?=\s|$)/i)?.[0] ?? command;
+  return command.match(/^.+?\.(?:exe|com|bat|cmd|sys|dll|scr)(?::[^\s"]+)?(?=\s|$)/i)?.[0] ?? command;
 }
 
 /** Directory part of a Windows path including the trailing separator. */
@@ -174,6 +179,13 @@ const GENERIC_ROOT_PREFIXES = new Set([
   "c:\\programdata\\",
   "c:\\users\\",
   "c:\\users\\public\\",
+  "c:\\users\\<user>\\",
+  "c:\\users\\<user>\\appdata\\",
+  "c:\\users\\<user>\\appdata\\local\\",
+  "c:\\users\\<user>\\appdata\\roaming\\",
+  "c:\\users\\<user>\\appdata\\local\\temp\\",
+  "c:\\users\\<user>\\downloads\\",
+  "c:\\users\\<user>\\desktop\\",
   "c:\\windows\\",
   "c:\\windows\\system32\\",
   "c:\\windows\\system32\\tasks\\",
@@ -183,8 +195,11 @@ const GENERIC_ROOT_PREFIXES = new Set([
   "%windir%\\",
   "%systemroot%\\",
   "%public%\\",
+  "%userprofile%\\",
   "%appdata%\\",
   "%localappdata%\\",
+  "%temp%\\",
+  "%tmp%\\",
 ]);
 
 function normalizeSlashes(s) {
@@ -194,13 +209,48 @@ function normalizeSlashes(s) {
   return fwd.replace(/\\+/g, "\\");
 }
 
+function collapseDotSegments(p) {
+  if (!p.includes(".")) return p;
+  const trailingSlash = p.endsWith("\\");
+  let root = "";
+  let rest = p;
+  if (/^[a-z]:\\/.test(p)) {
+    root = p.slice(0, 3);
+    rest = p.slice(3);
+  } else if (p.startsWith("\\\\")) {
+    const m = /^(\\\\[^\\]+\\[^\\]+\\)/.exec(p);
+    if (!m) return p;
+    root = m[1];
+    rest = p.slice(root.length);
+  } else if (p.startsWith("\\")) {
+    root = "\\";
+    rest = p.slice(1);
+  }
+  const stack = [];
+  for (const seg of rest.split("\\")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop();
+      else if (!root) stack.push("..");
+    } else {
+      stack.push(seg);
+    }
+  }
+  if (!stack.length) return root || (trailingSlash ? "\\" : "");
+  return root + stack.join("\\") + (trailingSlash ? "\\" : "");
+}
+
 export function typicalDirPrefix(pattern) {
   const p = normalizeSlashes(pattern);
   if (!p) return null;
-  const lower = p.toLowerCase();
+  let lower = p.toLowerCase();
   if (lower.startsWith("*") || lower.startsWith("\\")) return null;
   // bare filename patterns ("tool.exe", "tool*.exe") cannot anchor a dir
   if (/^[a-z0-9][a-z0-9._*-]*\.exe$/.test(lower)) return null;
+  // Preserve user-scoped catalog patterns like C:\Users\*\AppData\Roaming\Tool\*
+  if (lower.startsWith("c:\\users\\*\\")) {
+    lower = "c:\\users\\<user>\\" + lower.slice("c:\\users\\*\\".length);
+  }
   let prefix = lower;
   const star = prefix.indexOf("*");
   if (star >= 0) prefix = prefix.slice(0, star);
@@ -211,17 +261,16 @@ export function typicalDirPrefix(pattern) {
     prefix = prefix.slice(0, idx + 1);
   }
   if (prefix.length < 4) return null;
-  // Never collapse to a generic OS/program root — otherwise evil binaries in
-  // unrelated subdirectories would suppress RS-SIG-001 / RS-SIG-004.
+  // Never collapse to a generic OS/program/user-profile root — otherwise evil
+  // binaries in unrelated subdirectories would suppress RS-SIG-001 / RS-SIG-004.
   if (GENERIC_ROOT_PREFIXES.has(prefix) || GENERIC_ROOT_PREFIXES.has(expandWinVars(prefix))) return null;
   return prefix;
 }
 
 /**
- * Expand a small, documented set of Windows environment variables in a path
- * string so comparisons between '%programdata%\X' and 'C:\ProgramData\X'
- * agree. Unknown variables are left untouched. Both arguments go through
- * this before comparison.
+ * Expand a small, documented set of Windows environment variables and NT path
+ * prefixes in a path string, and collapse '.' / '..' segments so traversal
+ * cannot spoof an anchored install prefix. Unknown variables are left untouched.
  */
 export function expandWinVars(path) {
   const table = {
@@ -230,15 +279,37 @@ export function expandWinVars(path) {
     "%programfiles(x86)%": "c:\\program files (x86)",
     "%appdata%": "c:\\users\\<user>\\appdata\\roaming",
     "%localappdata%": "c:\\users\\<user>\\appdata\\local",
+    "%userprofile%": "c:\\users\\<user>",
+    "%temp%": "c:\\users\\<user>\\appdata\\local\\temp",
+    "%tmp%": "c:\\users\\<user>\\appdata\\local\\temp",
     "%windir%": "c:\\windows",
     "%systemroot%": "c:\\windows",
     "%public%": "c:\\users\\public",
   };
   let out = normalizeSlashes(path).toLowerCase();
-  for (const [k, v] of Object.entries(table)) {
-    if (out.startsWith(k)) out = v + out.slice(k.length);
+  if (out.startsWith("\\\\?\\unc\\")) out = "\\\\" + out.slice(8);
+  else if (out.startsWith("\\\\?\\") || out.startsWith("\\??\\")) out = out.slice(4);
+  if (out === "\\systemroot" || out.startsWith("\\systemroot\\")) {
+    out = "c:\\windows" + out.slice(11);
   }
-  return out;
+  for (const [k, v] of Object.entries(table)) {
+    if (out === k || out.startsWith(k + "\\")) out = v + out.slice(k.length);
+  }
+  return collapseDotSegments(out);
+}
+
+function normalizeUserSegment(expanded) {
+  const m = /^c:\\users\\([^\\]+)\\(.*)$/.exec(expanded);
+  if (!m || m[1] === "public") return expanded;
+  return `c:\\users\\<user>\\${m[2]}`;
+}
+
+/** Does `entry` define at least one anchored typical install directory? */
+export function hasTypicalInstallDirs(entry) {
+  const dirs = entry?.artifacts?.typical_dirs?.length
+    ? entry.artifacts.typical_dirs
+    : (entry?.artifacts?.install_paths ?? []);
+  return dirs.some((pattern) => typicalDirPrefix(pattern) !== null);
 }
 
 /**
@@ -254,11 +325,13 @@ export function isTypicalInstallPath(path, entry) {
     : (entry?.artifacts?.install_paths ?? []);
   if (!dirs.length) return false;
   const expanded = expandWinVars(path);
+  const userNormalized = normalizeUserSegment(expanded);
   for (const pattern of dirs) {
     const prefix = typicalDirPrefix(pattern);
     if (!prefix) continue;
     const normPrefix = expandWinVars(prefix).replace(/\\+$/, "");
-    if (expanded === normPrefix || expanded.startsWith(normPrefix + "\\")) return true;
+    const candidate = normPrefix.startsWith("c:\\users\\<user>\\") ? userNormalized : expanded;
+    if (candidate === normPrefix || candidate.startsWith(normPrefix + "\\")) return true;
   }
   return false;
 }
@@ -270,6 +343,7 @@ const USER_WRITABLE_SEGMENTS = [
   "\\public\\",
   "\\desktop\\",
   "\\recycle\\",
+  "\\$recycle.bin\\",
 ];
 
 /**
