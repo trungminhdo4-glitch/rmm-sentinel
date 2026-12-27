@@ -223,3 +223,80 @@ test("real catalog: rejects generic Windows roots and normalizes slashes / doubl
   ]);
   assert.ok(!okFwdSlash.some((f) => f.rule_id === "RS-SIG-001"), "forward-slash host path must normalize cleanly");
 });
+
+test("RS-SIG-001/002/004 resist path traversal, %TEMP%/$Recycle.Bin, and match real user-profile installs", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+
+  // Traversal out of a legitimate install path must still trigger RS-SIG-001 & RS-SIG-004
+  const traversal = evaluateSignals(
+    catalog,
+    inv("synthrmm", [
+      { kind: "service", detail: "svc", path: "C:\\Program Files\\SynthRMM\\..\\..\\Users\\Public\\SynthRMM.exe" },
+      { kind: "uninstall", detail: "uninst", path: "C:\\Program Files\\SynthRMM\\..\\..\\Custom\\" },
+    ]),
+  );
+  assert.ok(traversal.some((f) => f.rule_id === "RS-SIG-001"));
+  assert.ok(traversal.some((f) => f.rule_id === "RS-SIG-004"));
+
+  // RS-SIG-002 catches %TEMP%, %TMP%, and $Recycle.Bin
+  for (const path of ["%TEMP%\\quickrmm_agent.exe", "%TMP%\\quickrmm_agent.exe", "C:\\$Recycle.Bin\\S-1-5-21-9\\quickrmm_agent.exe"]) {
+    const sigs = evaluateSignals(catalog, inv("quickrmm", [{ kind: "process", detail: "proc", path }]));
+    assert.ok(sigs.some((f) => f.rule_id === "RS-SIG-002"), `expected RS-SIG-002 for ${path}`);
+  }
+
+  // Real catalog: AnyDesk (%APPDATA%\AnyDesk\) and Mikogo (C:\Users\*\AppData\Roaming\Mikogo\*)
+  const anydesk = realCatalog.tools.find((t) => t.id === "anydesk");
+  const okAnydesk = evaluateSignals(realCatalog, [
+    { tool_id: anydesk.id, tool_name: anydesk.name, evidence: [{ kind: "service", detail: "anydesk", path: "C:\\Users\\Alice\\AppData\\Roaming\\AnyDesk\\AnyDesk.exe" }] },
+  ]);
+  assert.ok(!okAnydesk.some((f) => f.rule_id === "RS-SIG-001"), `unexpected RS-SIG-001 for real %APPDATA% install: ${JSON.stringify(okAnydesk)}`);
+
+  const publicAnydesk = evaluateSignals(realCatalog, [
+    { tool_id: anydesk.id, tool_name: anydesk.name, evidence: [{ kind: "service", detail: "anydesk", path: "C:\\Users\\Public\\AppData\\Roaming\\AnyDesk\\AnyDesk.exe" }] },
+  ]);
+  assert.ok(publicAnydesk.some((f) => f.rule_id === "RS-SIG-001"), "C:\\Users\\Public must not match %APPDATA%");
+});
+
+test("RS-SIG-003 and RS-SIG-001 gate independently on catalogued processes and anchored install dirs", () => {
+  const realCatalog = loadCatalog("data/rmm-catalog.json");
+
+  // HelpWire has services + processes but NO install_paths -> hijacked binary must still trigger RS-SIG-003
+  const helpwire = realCatalog.tools.find((t) => t.id === "helpwire");
+  const hwHijack = evaluateSignals(realCatalog, [
+    { tool_id: helpwire.id, tool_name: helpwire.name, evidence: [{ kind: "service", detail: "svc", path: "C:\\Custom\\hijacked.exe" }] },
+  ]);
+  assert.ok(hwHijack.some((f) => f.rule_id === "RS-SIG-003"), "RS-SIG-003 must fire even without install_paths");
+  assert.ok(!hwHijack.some((f) => f.rule_id === "RS-SIG-001"), "RS-SIG-001 must not fire without anchored install dirs");
+
+  // Borealis has services + install_paths but NO processes -> must not false-positive on RS-SIG-003
+  const borealis = realCatalog.tools.find((t) => t.id === "borealis");
+  const borealisLegit = evaluateSignals(realCatalog, [
+    { tool_id: borealis.id, tool_name: borealis.name, evidence: [{ kind: "service", detail: "svc", path: "C:\\Borealis\\BorealisAgent.exe" }] },
+  ]);
+  assert.ok(!borealisLegit.some((f) => f.rule_id === "RS-SIG-003"), "RS-SIG-003 must not FP when tool has no catalogued processes");
+
+  // Zoho Assist only has unanchored wildcard install_paths (*\ZA_Access.exe) -> must not guaranteed-FP RS-SIG-001
+  const zoho = realCatalog.tools.find((t) => t.id === "zoho-assist");
+  const zohoLegit = evaluateSignals(realCatalog, [
+    { tool_id: zoho.id, tool_name: zoho.name, evidence: [{ kind: "service", detail: "svc", path: "C:\\Program Files (x86)\\ZohoMeeting\\ZA_Access.exe" }] },
+  ]);
+  assert.ok(!zohoLegit.some((f) => f.rule_id === "RS-SIG-001"), "RS-SIG-001 must not FP when no install_paths anchor a directory");
+
+  // Custom catalog with typical_dirs only (no install_paths) must still evaluate RS-SIG-001 and RS-SIG-004
+  const customCatalog = {
+    ...catalog,
+    tools: [{ id: "dirtool", name: "DirTool", artifacts: { typical_dirs: ["C:\\Program Files\\DirTool\\"], processes: ["dirtool.exe"] } }],
+  };
+  const customSigs = evaluateSignals(customCatalog, [
+    {
+      tool_id: "dirtool",
+      tool_name: "DirTool",
+      evidence: [
+        { kind: "service", detail: "svc", path: "C:\\Custom\\dirtool.exe" },
+        { kind: "uninstall", detail: "uninst", path: "C:\\Custom\\" },
+      ],
+    },
+  ]);
+  assert.ok(customSigs.some((f) => f.rule_id === "RS-SIG-001"));
+  assert.ok(customSigs.some((f) => f.rule_id === "RS-SIG-004"));
+});

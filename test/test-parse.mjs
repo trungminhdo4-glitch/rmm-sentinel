@@ -6,6 +6,7 @@ import {
   clip,
   expandWinVars,
   extractServiceExecutable,
+  hasTypicalInstallDirs,
   ikey,
   isTypicalInstallPath,
   isUserWritablePath,
@@ -147,4 +148,57 @@ test("ikey trims and lowercases", () => {
 test("clip truncates long evidence", () => {
   assert.equal(clip("x".repeat(400)), `${"x".repeat(299)}…`);
   assert.equal(clip("short"), "short");
+});
+
+test("extractServiceExecutable and windowsBasename handle NTFS ADS suffixes", () => {
+  const exe = extractServiceExecutable("C:\\Users\\Public\\agent.exe:hidden --service");
+  assert.equal(exe, "C:\\Users\\Public\\agent.exe:hidden");
+  assert.equal(windowsBasename(exe), "agent.exe");
+  assert.equal(windowsBasename("C:agent.exe:stream"), "C:agent.exe");
+});
+
+test("expandWinVars strips NT prefixes, expands user/temp vars, and collapses dot segments", () => {
+  assert.equal(expandWinVars("\\??\\C:\\Program Files\\Tool\\agent.exe"), "c:\\program files\\tool\\agent.exe");
+  assert.equal(expandWinVars("\\\\?\\C:\\Program Files\\Tool\\agent.exe"), "c:\\program files\\tool\\agent.exe");
+  assert.equal(expandWinVars("\\\\?\\UNC\\srv\\share\\a\\..\\b.exe"), "\\\\srv\\share\\b.exe");
+  assert.equal(expandWinVars("\\SystemRoot\\System32\\..\\SysWOW64\\tool.exe"), "c:\\windows\\syswow64\\tool.exe");
+  assert.equal(expandWinVars("%TEMP%\\agent.exe"), "c:\\users\\<user>\\appdata\\local\\temp\\agent.exe");
+  assert.equal(expandWinVars("%TMP%\\agent.exe"), "c:\\users\\<user>\\appdata\\local\\temp\\agent.exe");
+  assert.equal(expandWinVars("%USERPROFILE%\\Tool\\agent.exe"), "c:\\users\\<user>\\tool\\agent.exe");
+  assert.equal(
+    expandWinVars("C:\\Program Files\\SynthRMM\\..\\..\\Users\\Public\\evil.exe"),
+    "c:\\users\\public\\evil.exe",
+  );
+});
+
+test("isTypicalInstallPath blocks traversal bypasses and matches user-scoped install dirs safely", () => {
+  const catalog = loadCatalog("test/fixtures/catalog-mini.json");
+  const synth = catalog.tools.find((t) => t.id === "synthrmm");
+  assert.equal(isTypicalInstallPath("C:\\Program Files\\SynthRMM\\..\\..\\Users\\Public\\SynthRMM.exe", synth), false);
+  assert.equal(isTypicalInstallPath("\\??\\C:\\Program Files\\SynthRMM\\SynthRMM.exe", synth), true);
+
+  const userTool = {
+    id: "userrmm",
+    name: "UserRMM",
+    artifacts: {
+      install_paths: [
+        "%APPDATA%\\UserRMM\\",
+        "C:\\Users\\*\\AppData\\Local\\Temp\\",
+        "C:\\Users\\*\\Downloads\\userrmm.exe",
+      ],
+    },
+  };
+  assert.equal(hasTypicalInstallDirs(userTool), true);
+  assert.equal(isTypicalInstallPath("C:\\Users\\Alice\\AppData\\Roaming\\UserRMM\\agent.exe", userTool), true);
+  assert.equal(isTypicalInstallPath("C:\\Users\\Public\\AppData\\Roaming\\UserRMM\\agent.exe", userTool), false);
+  assert.equal(isTypicalInstallPath("C:\\Users\\Alice\\AppData\\Local\\Temp\\agent.exe", userTool), false);
+  assert.equal(isTypicalInstallPath("C:\\Users\\Alice\\Downloads\\userrmm.exe", userTool), false);
+});
+
+test("isUserWritablePath catches %TEMP%, %TMP%, $Recycle.Bin, and traversal into user-writable dirs", () => {
+  assert.equal(isUserWritablePath("%TEMP%\\agent.exe"), true);
+  assert.equal(isUserWritablePath("%TMP%\\agent.exe"), true);
+  assert.equal(isUserWritablePath("C:\\$Recycle.Bin\\S-1-5-21-1234\\agent.exe"), true);
+  assert.equal(isUserWritablePath("C:\\Program Files\\Tool\\..\\..\\Users\\Public\\agent.exe"), true);
+  assert.equal(isUserWritablePath("C:\\Temp\\..\\Program Files\\Tool\\agent.exe"), false);
 });
